@@ -239,10 +239,23 @@ either way.
 ### Undoing the apex move
 
 Sending `smarter.dev` back to the cluster (the site repo's
-`docs/production-host.md` undo) is not a DNS-only change. This change must also
-be reverted, which restores the `smarter.dev` rule and a certificate naming it.
-Until HTTP-01 issues that certificate, after DNS points back at the cluster
-(a minute or two), the apex has no valid certificate on the cluster.
+`docs/production-host.md` undo) is not a DNS-only change: the cluster has no
+`smarter.dev` rule and no certificate naming it.
+
+Do not undo by reverting this change. A revert points the ingress back at the
+`smarter-dev-website-cert` secret, which is deleted in the cleanup above, so
+`admin.smarter.dev` would also be without a valid certificate until a new one
+is issued. Instead, add to it:
+
+1. Point the apex DNS back at the cluster first. HTTP-01 for `smarter.dev`
+   cannot succeed before that.
+2. Add a second Certificate for `smarter.dev` with its own secret, and wait
+   for it to be Ready.
+3. Add the `smarter.dev` rule and a second TLS entry using that secret to the
+   ingress in `k8s/site.yaml`.
+
+Between steps 1 and 3 (a minute or two once DNS has moved) the apex is served
+with the wrong certificate. `admin.smarter.dev` is unaffected throughout.
 
 ## URL ownership
 
