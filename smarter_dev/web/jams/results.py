@@ -45,6 +45,11 @@ CLOSE_WITHIN = timedelta(days=7)
 # guild's jam for a minute.
 TAG_CATCH_UP = timedelta(minutes=2)
 
+# The bot is asked to do that for this long after the launch, which is several
+# of its rounds. After that a post without the jam's tags is left as it is: a
+# moderator who took a tag off meant to.
+TAG_CATCH_UP_FOR = timedelta(hours=1)
+
 # Why a report from the bot was refused.
 NO_JAM = "no_jam"
 TOO_EARLY = "too_early"
@@ -79,8 +84,11 @@ class JamWork:
     teams_to_close: tuple[TeamToClose, ...] | None
     count_votes: bool
     # Recorded posts made up to this time get the jam's tags if they lack
-    # them. ``None`` until the jam has launched.
+    # them. ``None`` until the jam has launched, and again once
+    # ``TAG_CATCH_UP_FOR`` has passed since.
     tag_until: datetime | None = None
+    # Recorded posts an administrator removed. They are not tagged.
+    removed_posts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,15 @@ def is_closing(jam: Jam, now: datetime) -> bool:
         and jam.teams_closed_at is None
         and now - store.as_utc(jam.submissions_close_at) <= CLOSE_WITHIN
     )
+
+
+def _tag_until(jam: Jam, now: datetime) -> datetime | None:
+    if jam.launched_at is None:
+        return None
+    launched = store.as_utc(jam.launched_at)
+    if now - launched > TAG_CATCH_UP_FOR:
+        return None
+    return launched + TAG_CATCH_UP
 
 
 async def list_work(
@@ -168,6 +185,13 @@ async def list_work(
                 )
                 for team in await teams.list_teams(session, jam.id)
             )
+        posts = (
+            await session.execute(
+                select(JamSubmission.thread_id, JamSubmission.removed_at)
+                .where(JamSubmission.jam_id == jam.id)
+                .order_by(JamSubmission.thread_id)
+            )
+        ).all()
         work.append(
             JamWork(
                 jam_id=jam.id,
@@ -182,21 +206,14 @@ async def list_work(
                 voting_ends_at=(
                     store.as_utc(jam.voting_ends_at) if jam.voting_ends_at else None
                 ),
-                known_posts=tuple(
-                    await session.scalars(
-                        select(JamSubmission.thread_id)
-                        .where(JamSubmission.jam_id == jam.id)
-                        .order_by(JamSubmission.thread_id)
-                    )
+                known_posts=tuple(thread_id for thread_id, _ in posts),
+                removed_posts=tuple(
+                    thread_id for thread_id, removed_at in posts if removed_at
                 ),
                 find_missed_posts=not closed or closing,
                 teams_to_close=to_close,
                 count_votes=counting,
-                tag_until=(
-                    store.as_utc(jam.launched_at) + TAG_CATCH_UP
-                    if jam.launched_at
-                    else None
-                ),
+                tag_until=_tag_until(jam, now),
             )
         )
     return work

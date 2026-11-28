@@ -154,8 +154,10 @@ class JamWork:
     count_votes: bool
     # Recorded posts made up to this time are tagged if they are not: the
     # jam's tags are made at its launch, a little after it starts. ``None``
-    # before the launch.
+    # before the launch, and again an hour after it.
     tag_until: datetime | None = None
+    # Recorded posts an administrator removed. They are left untagged.
+    removed_posts: frozenset[str] = frozenset()
 
 
 def _parse_work(data: dict[str, Any]) -> JamWork:
@@ -182,6 +184,7 @@ def _parse_work(data: dict[str, Any]) -> JamWork:
         ),
         count_votes=bool(data.get("count_votes")),
         tag_until=datetime.fromisoformat(tag_until) if tag_until else None,
+        removed_posts=frozenset(str(post) for post in data.get("removed_posts") or ()),
     )
 
 
@@ -715,9 +718,12 @@ async def find_missed_posts(
             if (
                 post.type == hikari.ChannelType.GUILD_PUBLIC_THREAD
                 and str(post.id) in work.known_posts
+                and str(post.id) not in work.removed_posts
                 and not post.is_archived
                 and work.starts_at <= post.created_at <= work.tag_until
             ):
+                if not acting():
+                    return None
                 await _tag_post(rest, post, list(work.tag_ids))
     recorded = 0
     for post in missed:

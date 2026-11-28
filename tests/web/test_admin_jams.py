@@ -21,6 +21,8 @@ from litestar.datastructures import FormMultiDict
 from skrift.auth.guards import Permission
 from skrift.auth.guards import auth_guard
 from skrift.forms.core import csrf_field as skrift_csrf_field
+from sqlalchemy import delete
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from smarter_dev.web.bot_admin.jams import MESSAGE_CONTENT_MAX
@@ -1994,3 +1996,199 @@ async def test_delete_waits_for_a_setup_run_on_the_same_server(db_session, test_
     assert _redirected(response, _JAMS_URL)
     flashes.success.assert_called_once()
     assert await _all_jams(db_session) == []
+
+
+# -- deleting a launch message --------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+async def test_a_launch_message_not_yet_posted_can_be_deleted(db_session, status):
+    jam = await _seed_jam(db_session)
+    message = await _seed_message(
+        db_session, jam, kind="launch", mention_role=True, status=status
+    )
+
+    _, _, _, html = await _call("jam_detail", db_session, jam_id=jam.id)
+    _, flashes, _, _ = await _call(
+        "jam_message_delete", db_session, jam_id=jam.id, message_id=message.id
+    )
+
+    assert f"/messages/{message.id}/delete" in html
+    flashes.success.assert_called_once()
+    assert await _launch_row(db_session, jam) is None
+
+
+@pytest.mark.parametrize("status", ["sending", "sent"])
+async def test_a_launch_message_posted_or_being_posted_cannot_be_deleted(
+    db_session, status
+):
+    now = datetime.now(UTC)
+    jam = await _seed_jam(db_session, launched_at=now, **_TAGS)
+    message = await _seed_message(
+        db_session,
+        jam,
+        kind="launch",
+        mention_role=True,
+        status=status,
+        claimed_at=now,
+        sent_at=now if status == "sent" else None,
+    )
+
+    _, _, _, html = await _call("jam_detail", db_session, jam_id=jam.id)
+    _, flashes, _, _ = await _call(
+        "jam_message_delete", db_session, jam_id=jam.id, message_id=message.id
+    )
+
+    # No button, and a request made anyway is refused.
+    assert f"/messages/{message.id}/delete" not in html
+    flashes.success.assert_not_called()
+    assert "not deleted" in flashes.error.call_args.args[1]
+    assert (await _launch_row(db_session, jam)).status == status
+    _, _, _, html = await _call("jam_detail", db_session, jam_id=jam.id)
+    assert "Launch message" in html
+
+
+async def test_a_scheduled_message_still_deletes_in_any_state(db_session):
+    jam = await _seed_jam(db_session)
+    message = await _seed_message(
+        db_session, jam, status="sent", sent_at=datetime.now(UTC)
+    )
+
+    _, _, _, html = await _call("jam_detail", db_session, jam_id=jam.id)
+    _, flashes, _, _ = await _call(
+        "jam_message_delete", db_session, jam_id=jam.id, message_id=message.id
+    )
+
+    assert f"/messages/{message.id}/delete" in html
+    flashes.success.assert_called_once()
+    assert await store.list_messages(db_session, jam.id) == []
+
+
+async def test_a_launch_message_claimed_during_the_delete_is_kept(db_session):
+    jam = await _seed_jam(db_session)
+    message = await _seed_message(db_session, jam, kind="launch", mention_role=True)
+    # The bot claims it after this request read it as pending.
+    await db_session.execute(
+        update(JamMessage)
+        .where(JamMessage.id == message.id)
+        .values(status="sending")
+        .execution_options(synchronize_session=False)
+    )
+    await db_session.commit()
+    assert message.status == "pending"
+
+    assert await launch.delete_launch_message(db_session, message) is False
+
+    assert (await _launch_row(db_session, jam)).status == "sending"
+
+
+# -- a jam deleted under a request ----------------------------------------------
+
+
+@contextmanager
+def _jam_deleted_after_it_is_read(db_session):
+    """Another administrator deletes the jam just after this request loads it."""
+    real = store.get_jam
+
+    async def get_then_delete(session, guild_id, jam_id):
+        jam = await real(session, guild_id, jam_id)
+        await db_session.execute(
+            delete(Jam)
+            .where(Jam.id == jam_id)
+            .execution_options(synchronize_session=False)
+        )
+        await db_session.commit()
+        return jam
+
+    with patch(f"{_MODULE}.store.get_jam", new=get_then_delete):
+        yield
+
+
+async def test_finish_setup_on_a_jam_deleted_meanwhile_says_it_is_gone(db_session):
+    now = datetime.now(UTC)
+    jam = await _seed_jam(
+        db_session,
+        starts_at=now - timedelta(minutes=5),
+        submissions_close_at=now + timedelta(days=30),
+    )
+
+    with _jam_deleted_after_it_is_read(db_session):
+        response, flashes, discord, _ = await _call(
+            "jam_setup", db_session, jam_id=jam.id
+        )
+
+    assert _redirected(response, _JAMS_URL)
+    assert flashes.error.call_args.args[1] == "Jam not found."
+    flashes.success.assert_not_called()
+    assert discord.created("set_forum_tags") == []
+    # The guild's lock is free again.
+    await _call("jams_list", db_session)
+
+
+async def test_an_edit_of_a_jam_deleted_meanwhile_says_it_is_gone(db_session):
+    jam = await _seed_jam(db_session)
+
+    with _jam_deleted_after_it_is_read(db_session):
+        response, flashes, _, _ = await _call(
+            "jam_edit", db_session, form=_future_jam_form(), jam_id=jam.id
+        )
+
+    assert _redirected(response, _JAMS_URL)
+    assert flashes.error.call_args.args[1] == "Jam not found."
+    flashes.success.assert_not_called()
+    assert await _all_jams(db_session) == []
+
+
+# -- moving the start of a jam whose launch failed ------------------------------
+
+
+async def test_moving_the_start_clears_a_failed_launch(db_session):
+    now = datetime.now(UTC)
+    jam = await _seed_jam(
+        db_session,
+        starts_at=now - timedelta(minutes=5),
+        submissions_close_at=now + timedelta(days=30),
+        launch_error="Discord was down.",
+        launch_tried_at=now,
+    )
+    _, _, _, html = await _call("jam_detail", db_session, jam_id=jam.id)
+    assert "Failed" in html[html.index("<strong>Launch:</strong>") :][:600]
+
+    await _call(
+        "jam_edit",
+        db_session,
+        form=_started_jam_form(name=jam.name, tag_name=jam.tag_name),
+        jam_id=jam.id,
+    )
+
+    await db_session.refresh(jam)
+    assert jam.launch_error is None and jam.launch_tried_at is None
+    assert launch.launch_state(jam) == launch.DUE
+    _, _, _, html = await _call("jam_detail", db_session, jam_id=jam.id)
+    assert "Failed" not in html[html.index("<strong>Launch:</strong>") :][:600]
+
+
+async def test_an_edit_that_keeps_the_start_keeps_the_failed_launch(db_session):
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    start = now - timedelta(days=1)
+    jam = await _seed_jam(
+        db_session,
+        starts_at=start,
+        submissions_close_at=start + timedelta(days=30),
+        launch_error="Discord was down.",
+        launch_tried_at=now,
+    )
+
+    await _call(
+        "jam_edit",
+        db_session,
+        form=_started_jam_form(
+            name="Renamed Jam", tag_name=jam.tag_name, starts_at=_stamp(start)
+        ),
+        jam_id=jam.id,
+    )
+
+    await db_session.refresh(jam)
+    assert jam.name == "Renamed Jam"
+    assert jam.launch_error == "Discord was down."
+    assert jam.launch_tried_at is not None

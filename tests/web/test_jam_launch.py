@@ -8,6 +8,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -771,3 +772,87 @@ async def test_a_jam_has_one_launch_message(db_session):
         select(JamMessage).where(JamMessage.kind == JAM_MESSAGE_LAUNCH)
     )
     assert [message.content for message in rows.scalars()] == ["Three"]
+
+
+# -- follow-ups: a deleted jam, a late failure note, jams that are over ----------
+
+NOW = START + timedelta(hours=1)
+
+
+async def test_setup_of_a_jam_deleted_meanwhile_says_it_is_gone(db_session, discord):
+    jam = await _seed(db_session, starts_at=NOW - timedelta(minutes=1))
+    await db_session.execute(
+        delete(Jam).where(Jam.id == jam.id).execution_options(synchronize_session=False)
+    )
+    await db_session.commit()
+
+    with pytest.raises(launch.JamGone):
+        await launch.set_up_jam(db_session, jam, NOW)
+
+    assert discord.calls == []
+    # The lock was let go: the next setup for the guild runs.
+    assert (await launch.set_up_shared(db_session, GUILD)).ok
+
+
+async def test_an_unexpected_failure_does_not_overwrite_a_later_try(db_session):
+    later = NOW + timedelta(seconds=5)
+    jam = await _seed(
+        db_session,
+        starts_at=NOW - timedelta(minutes=1),
+        launch_tried_at=later,
+        launch_error="Could not create the tags.",
+    )
+
+    await launch._record_unexpected(db_session, jam.id, GUILD, NOW)
+
+    jam = await _fresh(db_session, jam)
+    assert jam.launch_error == "Could not create the tags."
+    assert _when(jam.launch_tried_at) == later
+
+
+async def test_an_unexpected_failure_is_noted_over_an_older_try(db_session):
+    jam = await _seed(
+        db_session,
+        starts_at=NOW - timedelta(minutes=10),
+        launch_tried_at=NOW - timedelta(minutes=2),
+        launch_error="Could not create the tags.",
+    )
+
+    await launch._record_unexpected(db_session, jam.id, GUILD, NOW)
+
+    jam = await _fresh(db_session, jam)
+    assert jam.launch_error == launch._UNEXPECTED
+    assert _when(jam.launch_tried_at) == NOW
+
+
+async def test_a_jam_that_ended_unlaunched_is_not_read_by_the_poll(db_session, discord):
+    await _seed(
+        db_session,
+        starts_at=NOW - timedelta(days=40),
+        submissions_close_at=NOW - timedelta(days=10),
+        voting_ends_at=NOW - timedelta(days=3),
+    )
+    seen = []
+    real = launch._launch
+
+    async def spy(session, jam_id, now):
+        seen.append(jam_id)
+        return await real(session, jam_id, now)
+
+    with patch.object(launch, "_launch", new=spy):
+        assert await launch.launch_due_jams(db_session, NOW) == []
+
+    assert seen == []
+
+
+async def test_a_jam_still_in_its_voting_is_read_by_the_poll(db_session, discord):
+    jam = await _seed(
+        db_session,
+        starts_at=NOW - timedelta(days=40),
+        submissions_close_at=NOW - timedelta(days=10),
+        voting_ends_at=NOW + timedelta(days=3),
+    )
+
+    [outcome] = await launch.launch_due_jams(db_session, NOW)
+
+    assert outcome.ok and outcome.jam_id == jam.id
