@@ -190,6 +190,10 @@ jobs:
         kubectl rollout status deployment/smarter-dev-media
         kubectl apply -f $GITHUB_WORKSPACE/k8s/deploy.yaml
         kubectl apply -f $GITHUB_WORKSPACE/k8s/deploy-bot.yaml
+        # The ingress switches to this certificate's secret, so it must be
+        # issued first; the old secret keeps serving until then.
+        kubectl apply -f $GITHUB_WORKSPACE/k8s/certificate.yaml
+        kubectl wait --for=condition=Ready certificate/admin-smarter-dev-cert --timeout=300s
         kubectl apply -f $GITHUB_WORKSPACE/k8s/site.yaml
         kubectl apply -f $GITHUB_WORKSPACE/k8s/cron-sudo-sweep.yaml
         kubectl apply -f $GITHUB_WORKSPACE/k8s/cron-retention-sweep.yaml

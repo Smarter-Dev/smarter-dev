@@ -1,0 +1,20 @@
+# Certificate for the Python app's ingress (admin.smarter.dev only).
+# smarter.dev is served by the Cloudflare Worker, so an HTTP-01 challenge for
+# it can no longer reach this cluster. Owned here, not by the ingress-shim:
+# the deploy applies and waits for this to be Ready before it applies
+# site.yaml, so the ingress never points at a secret that does not exist yet.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+    name: admin-smarter-dev-cert
+    namespace: smarter-dev
+    labels:
+        app: smarter-dev-website
+spec:
+    secretName: admin-smarter-dev-tls
+    dnsNames:
+      - admin.smarter.dev
+    issuerRef:
+        group: cert-manager.io
+        kind: ClusterIssuer
+        name: letsencrypt-production

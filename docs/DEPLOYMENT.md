@@ -140,6 +140,8 @@ kubectl apply -f k8s/secrets.yaml  # Make sure this exists and is configured
 # Deploy services
 kubectl apply -f k8s/deploy.yaml
 kubectl apply -f k8s/deploy-bot.yaml
+kubectl apply -f k8s/certificate.yaml
+kubectl -n smarter-dev wait --for=condition=Ready certificate/admin-smarter-dev-cert --timeout=300s
 kubectl apply -f k8s/site.yaml
 
 # Verify deployment
