@@ -1,7 +1,8 @@
 """What the bot does for code jams.
 
-Eight jobs, all driven by what an administrator set up on the jam admin pages:
+Nine jobs, all driven by what an administrator set up on the jam admin pages:
 
+- ask the web app to launch a jam when it starts (it makes the jam's tags);
 - post scheduled jam messages when they fall due;
 - tag a new post in the showcase forum with the jam's tag and its year;
 - record that post as an entry of its author's team, or of the author alone;
@@ -64,6 +65,13 @@ TEAM_COOLDOWN_SECONDS = 60 * 60.0
 # The most team threads a guild may have open at once. Discord archives a
 # quiet thread after a week, and an archived thread does not count.
 TEAM_THREADS_MAX = 100
+
+# A launch makes the jam's pieces in Discord before it answers, so it is given
+# longer than the API client's usual wait. The client asks again after a
+# timeout; all its tries together get the second number, so a web app that
+# hangs holds up the scheduled messages for a minute at most.
+LAUNCH_TIMEOUT_SECONDS = 30.0
+LAUNCH_WAIT_SECONDS = 60.0
 
 # The REST client's logger. It asks Discord again after a timeout or a server
 # error and says so here.
@@ -144,12 +152,17 @@ class JamWork:
     # (team name, team thread, its entry or None); None when not due.
     teams_to_close: tuple[tuple[str, int, str | None], ...] | None
     count_votes: bool
+    # Recorded posts made up to this time are tagged if they are not: the
+    # jam's tags are made at its launch, a little after it starts. ``None``
+    # before the launch.
+    tag_until: datetime | None = None
 
 
 def _parse_work(data: dict[str, Any]) -> JamWork:
     showcase = data.get("showcase_channel_id")
     voting_ends = data.get("voting_ends_at")
     to_close = data.get("teams_to_close")
+    tag_until = data.get("tag_until")
     return JamWork(
         jam_id=str(data["jam_id"]),
         guild_id=int(data["guild_id"]),
@@ -168,6 +181,7 @@ def _parse_work(data: dict[str, Any]) -> JamWork:
             for team in to_close
         ),
         count_votes=bool(data.get("count_votes")),
+        tag_until=datetime.fromisoformat(tag_until) if tag_until else None,
     )
 
 
@@ -264,6 +278,21 @@ class JamApi:
     async def remove_submission(self, guild_id: int, thread_id: int) -> None:
         await self._team_call(guild_id, f"submissions/{thread_id}/remove", {})
 
+    async def launch_due_jams(self) -> list[dict[str, Any]]:
+        """Have the web app launch every jam whose start has passed.
+
+        Returns how each launch went. What this process last read about a
+        launched guild is dropped: the jam has its tags now.
+        """
+        response = await self._client.post(
+            "/jam-launches/run", timeout=LAUNCH_TIMEOUT_SECONDS
+        )
+        launches = list(response.json().get("launches") or [])
+        for item in launches:
+            if item.get("ok"):
+                self._guild_jams.pop(str(item.get("guild_id")), None)
+        return launches
+
     async def claim_due_messages(self) -> list[dict[str, Any]]:
         """Claim the messages that are due. Each claim is handed out once."""
         response = await self._client.post("/jam-messages/claim")
@@ -279,6 +308,30 @@ class JamApi:
 
 
 # -- Scheduled messages -------------------------------------------------------
+
+
+async def launch_due_jams(api: JamApi) -> int:
+    """Launch the jams that have started; returns how many launched.
+
+    Never raises. The web app does the work and tries a failed launch again
+    by itself, and a web app from before launches existed answers 404. In
+    every case the scheduled messages still go out on this tick.
+    """
+    try:
+        launches = await asyncio.wait_for(api.launch_due_jams(), LAUNCH_WAIT_SECONDS)
+    except Exception as error:  # noqa: BLE001 - the messages are posted regardless
+        logger.warning("jam launches could not be run: %r", error)
+        return 0
+    launched = 0
+    for item in launches:
+        if item.get("ok"):
+            launched += 1
+            logger.info("jam %s launched", item.get("jam_id"))
+        else:
+            logger.warning(
+                "jam %s did not launch: %s", item.get("jam_id"), item.get("error")
+            )
+    return launched
 
 
 async def post_due_messages(api: JamApi, rest: Any) -> int:
@@ -656,6 +709,16 @@ async def find_missed_posts(
         ),
         key=lambda post: int(post.id),
     )
+    if work.tag_ids and work.tag_until is not None:
+        # Recorded as they were made, while the jam had no tags yet.
+        for post in posts:
+            if (
+                post.type == hikari.ChannelType.GUILD_PUBLIC_THREAD
+                and str(post.id) in work.known_posts
+                and not post.is_archived
+                and work.starts_at <= post.created_at <= work.tag_until
+            ):
+                await _tag_post(rest, post, list(work.tag_ids))
     recorded = 0
     for post in missed:
         if not acting():

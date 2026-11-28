@@ -11,6 +11,12 @@ then reports each message with ``mark-sent`` or ``mark-failed``. Claiming
 before posting means a message is handed out once. It can still land in the
 channel twice when the bot's REST client retries a timeout or a 5xx; see
 :mod:`smarter_dev.web.jams.store`.
+
+Before each claim the bot calls ``POST /api/jam-launches/run``, which launches
+every jam whose start has passed (:mod:`smarter_dev.web.jams.launch`). It is a
+call of its own because a launch talks to Discord and can take longer than the
+bot waits for a claim; a claim that timed out would leave messages claimed and
+never posted.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from smarter_dev.web.api_native.auth import bot_api_auth_guard
 from smarter_dev.web.api_native.errors import BOT_API_EXCEPTION_HANDLERS
 from smarter_dev.web.api_native.errors import plain_error
+from smarter_dev.web.jams import launch
 from smarter_dev.web.jams import results
 from smarter_dev.web.jams import store
 from smarter_dev.web.jams import teams
@@ -187,6 +194,33 @@ class JamMessageController(Controller):
         return {"success": True}
 
 
+class JamLaunchController(Controller):
+    """Launch the jams whose start has passed."""
+
+    path = "/api/jam-launches"
+    exception_handlers = BOT_API_EXCEPTION_HANDLERS
+
+    @post("/run", status_code=HTTP_200_OK, guards=BOT_API_GUARDS)
+    async def run_jam_launches(self, db_session: AsyncSession) -> dict[str, Any]:
+        """Try every due launch once and say how each went.
+
+        A launch that failed is a 200 like one that worked: ``ok`` is false
+        and ``error`` says why. It is tried again on a later call.
+        """
+        outcomes = await launch.launch_due_jams(db_session)
+        return {
+            "launches": [
+                {
+                    "jam_id": str(outcome.jam_id),
+                    "guild_id": outcome.guild_id,
+                    "ok": outcome.ok,
+                    "error": outcome.error,
+                }
+                for outcome in outcomes
+            ]
+        }
+
+
 def _work_json(work: results.JamWork) -> dict[str, Any]:
     return {
         "jam_id": str(work.jam_id),
@@ -200,6 +234,7 @@ def _work_json(work: results.JamWork) -> dict[str, Any]:
             work.voting_ends_at.isoformat() if work.voting_ends_at else None
         ),
         "known_posts": list(work.known_posts),
+        "tag_until": work.tag_until.isoformat() if work.tag_until else None,
         "find_missed_posts": work.find_missed_posts,
         "teams_to_close": None
         if work.teams_to_close is None

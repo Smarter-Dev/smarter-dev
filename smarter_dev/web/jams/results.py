@@ -39,6 +39,12 @@ from smarter_dev.web.models import JamSubmission
 # that ended before the bot could do this is left as it is.
 CLOSE_WITHIN = timedelta(days=7)
 
+# A post made before the jam launched, or just after, may have been recorded
+# while the jam had no tags yet. The bot tags those when it next reads the
+# forum. "Just after" is this long: the bot trusts what it last read about a
+# guild's jam for a minute.
+TAG_CATCH_UP = timedelta(minutes=2)
+
 # Why a report from the bot was refused.
 NO_JAM = "no_jam"
 TOO_EARLY = "too_early"
@@ -72,6 +78,9 @@ class JamWork:
     # ``None`` when it is not time to close the teams, or it is done.
     teams_to_close: tuple[TeamToClose, ...] | None
     count_votes: bool
+    # Recorded posts made up to this time get the jam's tags if they lack
+    # them. ``None`` until the jam has launched.
+    tag_until: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -183,6 +192,11 @@ async def list_work(
                 find_missed_posts=not closed or closing,
                 teams_to_close=to_close,
                 count_votes=counting,
+                tag_until=(
+                    store.as_utc(jam.launched_at) + TAG_CATCH_UP
+                    if jam.launched_at
+                    else None
+                ),
             )
         )
     return work

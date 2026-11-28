@@ -1,10 +1,11 @@
 """Code jam management for the Skrift admin panel.
 
-Pages under ``/admin/bot/guilds/{guild_id}/jams``: create and edit a jam, run
-its Discord setup, and schedule messages into its channels. This module is
-only the pages. What a jam is and how it is stored live in
-:mod:`smarter_dev.web.jams.store`; creating the Discord category, channels and
-role lives in :mod:`smarter_dev.web.jams.discord_setup`.
+Pages under ``/admin/bot/guilds/{guild_id}/jams``: set up the channels and role
+every jam shares, create and edit a jam and its launch message, and schedule
+messages into its channels. This module is only the pages. What a jam is and
+how it is stored live in :mod:`smarter_dev.web.jams.store`; creating the
+Discord pieces lives in :mod:`smarter_dev.web.jams.discord_setup`; when they
+are created, and what a launch is, in :mod:`smarter_dev.web.jams.launch`.
 
 Form reading and validation are pure module-level helpers, like the sibling
 repeating-message controller, so they can be tested without a request.
@@ -37,9 +38,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from smarter_dev.web.bot_admin.campaigns import fetch_guild_or_error
 from smarter_dev.web.bot_admin.campaigns import parse_campaign_datetime
-from smarter_dev.web.discord_admin_client import DiscordAdminError
 from smarter_dev.web.discord_admin_client import DiscordChannel
 from smarter_dev.web.discord_admin_client import get_admin_discord_client
+from smarter_dev.web.jams import launch
 from smarter_dev.web.jams import results
 from smarter_dev.web.jams import store
 from smarter_dev.web.jams import teams
@@ -48,9 +49,9 @@ from smarter_dev.web.jams.discord_setup import CHANNEL_NAMES
 from smarter_dev.web.jams.discord_setup import DISCORD_ERRORS
 from smarter_dev.web.jams.discord_setup import ROLE_NAME
 from smarter_dev.web.jams.discord_setup import JamSetupReport
-from smarter_dev.web.jams.discord_setup import run_jam_setup
 from smarter_dev.web.models import JAM_CHANNEL_COLUMNS
 from smarter_dev.web.models import JAM_MESSAGE_CHANNEL_KEYS
+from smarter_dev.web.models import JAM_MESSAGE_LAUNCH
 from smarter_dev.web.models import Jam
 from smarter_dev.web.models import JamDiscordSetup
 from smarter_dev.web.models import JamMessage
@@ -104,16 +105,18 @@ def read_jam_form(form: FormLike) -> dict:
         "tag_name": _text(form, "tag_name"),
         "max_team_size": _text(form, "max_team_size"),
         **{field: _text(form, field) for field in _DATETIME_FIELDS},
+        "launch_message": _text(form, "launch_message"),
     }
 
 
-def jam_form_data(jam: Jam) -> dict:
+def jam_form_data(jam: Jam, launch_message: JamMessage | None = None) -> dict:
     """A stored jam as the raw field dict the form renders from."""
     return {
         "name": jam.name,
         "tag_name": jam.tag_name,
         "max_team_size": str(jam.max_team_size),
         **{field: _local(getattr(jam, field)) for field in _DATETIME_FIELDS},
+        "launch_message": launch_message.content if launch_message else "",
     }
 
 
@@ -168,11 +171,19 @@ def validate_jam_form(data: dict) -> tuple[bool, list[str], dict]:
             errors.append(f"{label} must be after the {previous_label.lower()}")
         previous_label, previous = label, moment
 
+    # Optional. Empty means the jam launches without a message.
+    launch_message = str(data.get("launch_message", "")).strip()
+    if len(launch_message) > MESSAGE_CONTENT_MAX:
+        errors.append(
+            f"Launch message must be {MESSAGE_CONTENT_MAX} characters or fewer"
+        )
+
     cleaned = {
         "name": name,
         "tag_name": tag_name,
         "max_team_size": max_team_size,
         **moments,
+        "launch_message": launch_message,
     }
     return not errors, errors, cleaned
 
@@ -258,14 +269,20 @@ class JamsAdminController(Controller):
         guild, error = await fetch_guild_or_error(request, db_session, guild_id)
         if error is not None:
             return error
+        jams = await store.list_jams(db_session, guild_id)
+        setup = await _setup_or_blank(db_session, guild_id)
+        now = datetime.now(UTC)
         return await render(
             request,
             db_session,
             "admin/bot/jams/list.html",
             guild_id,
             guild=guild,
-            jams=await store.list_jams(db_session, guild_id),
-            setup=await store.get_setup(db_session, guild_id),
+            jams=jams,
+            setup=setup,
+            shared_parts=shared_parts(setup),
+            shared_ready=not setup.missing_parts,
+            launch_states={jam.id: launch.launch_state(jam, now) for jam in jams},
             forums=await list_forums(guild_id),
             default_forum_name=CHANNEL_NAMES["showcase"],
             flash_messages=get_flash_messages(request),
@@ -288,7 +305,32 @@ class JamsAdminController(Controller):
             await db_session.commit()
         flash_success(
             request,
-            "Showcase forum saved. Press Finish setup on a jam to add its tags there.",
+            "Showcase forum saved. A jam that has not started gets its tags there "
+            "when it starts. For a jam that has started, press Finish setup on "
+            "its page.",
+        )
+        return Redirect(path=_jams_path(guild_id))
+
+    @post("/guilds/{guild_id:str}/jams/setup-discord", guards=_ADMIN)
+    async def jams_setup_discord(
+        self, request: Request, db_session: AsyncSession, guild_id: str
+    ) -> Response:
+        """Create whichever shared jam pieces the guild does not have.
+
+        The category, the channels and the role. It needs no jam, and pressing
+        it again creates nothing that is already there.
+        """
+        if (refused := await csrf_refusal(request, _jams_path(guild_id))) is not None:
+            return refused
+        _, error = await fetch_guild_or_error(request, db_session, guild_id)
+        if error is not None:
+            return error
+        report = await launch.set_up_shared(db_session, guild_id)
+        flash_setup_report(
+            request,
+            report,
+            "The jam channels and role are set up.",
+            fix="press Set up channels and role again",
         )
         return Redirect(path=_jams_path(guild_id))
 
@@ -308,7 +350,11 @@ class JamsAdminController(Controller):
     async def jam_create(
         self, request: Request, db_session: AsyncSession, guild_id: str
     ) -> Response:
-        """Create a jam, then whatever it needs in Discord that is missing."""
+        """Create a jam and its launch message. Nothing is made in Discord.
+
+        The jam's tags are made when it starts; the shared channels and role
+        by the button on the list page.
+        """
         if (refused := await csrf_refusal(request, _jams_path(guild_id))) is not None:
             return refused
         guild, error = await fetch_guild_or_error(request, db_session, guild_id)
@@ -317,6 +363,7 @@ class JamsAdminController(Controller):
 
         data = read_jam_form(await request.form())
         is_valid, errors, cleaned = validate_jam_form(data)
+        launch_text = cleaned.pop("launch_message")
         jam = None
         if is_valid:
             # Checked and saved under the guild's lock, so a second click
@@ -326,16 +373,25 @@ class JamsAdminController(Controller):
                 if not errors:
                     jam = Jam(guild_id=guild_id, created_by=_CREATED_BY, **cleaned)
                     db_session.add(jam)
-                # Saved before Discord is touched: if setup fails part way
-                # the jam is still there, and its page offers to finish it.
-                await db_session.commit()
+                    await db_session.flush()
+                    # Commits the jam and its message together.
+                    await launch.save_launch_message(db_session, jam, launch_text)
+                else:
+                    await db_session.commit()
         if jam is None:
             return await render_jam_form(
                 request, db_session, guild, guild_id, None, data, errors, 400
             )
 
-        report = await set_up_discord(db_session, jam)
-        flash_setup_report(request, report, f"Jam “{jam.name}” created.")
+        flash_success(request, f"Jam “{jam.name}” created. {_launch_note(jam)}")
+        setup = await _setup_or_blank(db_session, guild_id)
+        if setup.missing_parts:
+            flash_error(
+                request,
+                "The jam channels and role are not all set up. Press Set up "
+                "channels and role on the Code Jams page; whatever is still "
+                "missing when the jam starts is made then.",
+            )
         return Redirect(path=_jam_path(guild_id, jam.id))
 
     @get("/guilds/{guild_id:str}/jams/{jam_id:uuid}", guards=_ADMIN)
@@ -362,8 +418,9 @@ class JamsAdminController(Controller):
         jam = await store.get_jam(db_session, guild_id, jam_id)
         if jam is None:
             return await render_not_found(request, db_session, guild_id, "Jam")
+        message = await launch.get_launch_message(db_session, jam.id)
         return await render_jam_form(
-            request, db_session, guild, guild_id, jam, jam_form_data(jam), []
+            request, db_session, guild, guild_id, jam, jam_form_data(jam, message), []
         )
 
     @post("/guilds/{guild_id:str}/jams/{jam_id:uuid}/edit", guards=_ADMIN)
@@ -382,21 +439,38 @@ class JamsAdminController(Controller):
         if jam is None:
             return await render_not_found(request, db_session, guild_id, "Jam")
 
-        data = read_jam_form(await request.form())
+        form = await request.form()
+        data = read_jam_form(form)
         is_valid, errors, cleaned = validate_jam_form(data)
+        launch_text = cleaned.pop("launch_message")
+        # The form leaves the field out once the message can no longer be
+        # changed. Then it is kept as it is.
+        keep_message = form.get("launch_message") is None
+        problem = None
         if is_valid:
             async with store.guild_lock(db_session, guild_id):
                 await db_session.refresh(jam)
                 errors = await conflicts(db_session, guild_id, cleaned, jam)
                 if not errors:
                     apply_jam_edit(jam, cleaned)
-                await db_session.commit()
+                    if keep_message:
+                        current = await launch.get_launch_message(db_session, jam.id)
+                        launch_text = current.content if current else ""
+                    # Also moves the message's send time with the start.
+                    # Commits the jam's changes with it.
+                    problem = await launch.save_launch_message(
+                        db_session, jam, launch_text
+                    )
+                else:
+                    await db_session.commit()
         if errors:
             return await render_jam_form(
                 request, db_session, guild, guild_id, jam, data, errors, 400
             )
         flash_success(request, "Jam updated.")
-        if jam.missing_tags:
+        if problem is not None:
+            flash_error(request, _LAUNCH_MESSAGE_PROBLEMS[problem])
+        if jam.launched_at is not None and jam.missing_tags:
             flash_error(
                 request,
                 "The jam's showcase tags are not all created. Press Finish setup.",
@@ -407,7 +481,11 @@ class JamsAdminController(Controller):
     async def jam_setup(
         self, request: Request, db_session: AsyncSession, guild_id: str, jam_id: UUID
     ) -> Response:
-        """Create whichever Discord pieces the jam needs and does not have."""
+        """Create whichever Discord pieces the jam needs and does not have.
+
+        The same step the jam's launch runs. Once the jam has started, a run
+        that leaves nothing missing is its launch.
+        """
         if (
             refused := await csrf_refusal(request, _jam_path(guild_id, jam_id))
         ) is not None:
@@ -416,8 +494,12 @@ class JamsAdminController(Controller):
         if jam is None:
             flash_error(request, "Jam not found.")
             return Redirect(path=_jams_path(guild_id))
-        report = await set_up_discord(db_session, jam)
-        flash_setup_report(request, report, "Discord setup is complete.")
+        was_launched = jam.launched_at is not None
+        report = await launch.set_up_jam(db_session, jam)
+        done = "Discord setup is complete."
+        if jam.launched_at is not None and not was_launched:
+            done += " The jam is launched."
+        flash_setup_report(request, report, done)
         return Redirect(path=_jam_path(guild_id, jam.id))
 
     @post("/guilds/{guild_id:str}/jams/{jam_id:uuid}/delete", guards=_ADMIN)
@@ -492,6 +574,10 @@ class JamsAdminController(Controller):
         jam, message = await load_message(db_session, guild_id, jam_id, message_id)
         if message is None:
             return await render_not_found(request, db_session, guild_id, "Message")
+        if message.kind == JAM_MESSAGE_LAUNCH:
+            # Its channel, ping and time are fixed; its text is on the jam form.
+            flash_error(request, "The launch message is edited on the jam's form.")
+            return Redirect(path=f"{_jam_path(guild_id, jam_id)}/edit")
         if message.status not in ("pending", "failed"):
             flash_error(request, "Only a message that has not been sent can be edited.")
             return Redirect(path=_jam_path(guild_id, jam_id))
@@ -522,6 +608,10 @@ class JamsAdminController(Controller):
         jam, message = await load_message(db_session, guild_id, jam_id, message_id)
         if message is None:
             return await render_not_found(request, db_session, guild_id, "Message")
+        if message.kind == JAM_MESSAGE_LAUNCH:
+            # Its channel, ping and time are fixed; its text is on the jam form.
+            flash_error(request, "The launch message is edited on the jam's form.")
+            return Redirect(path=f"{_jam_path(guild_id, jam_id)}/edit")
         if message.status not in ("pending", "failed"):
             flash_error(request, "Only a message that has not been sent can be edited.")
             return Redirect(path=_jam_path(guild_id, jam_id))
@@ -705,8 +795,47 @@ async def list_forums(guild_id: str) -> list[DiscordChannel]:
     return [channel for channel in channels if channel.type == _FORUM]
 
 
-def discord_parts(setup: JamDiscordSetup, jam: Jam) -> list[dict]:
-    """Every Discord piece the jam relies on, with its id once it exists."""
+async def _setup_or_blank(db_session: AsyncSession, guild_id: str) -> JamDiscordSetup:
+    """The guild's setup row, or an unsaved empty one to render from."""
+    setup = await store.get_setup(db_session, guild_id)
+    return setup or JamDiscordSetup(guild_id=guild_id)
+
+
+_LAUNCH_MESSAGE_PROBLEMS = {
+    launch.ALREADY_SENT: (
+        "The launch message was not changed: it has been posted, or the bot "
+        "is posting it now."
+    ),
+    launch.ALREADY_LAUNCHED: (
+        "The launch message was not saved: the jam has already launched. "
+        "Schedule a message on the jam's page instead."
+    ),
+    launch.CHANGED: (
+        "The launch message changed while you were editing it and was not saved."
+    ),
+}
+
+
+def _launch_note(jam: Jam) -> str:
+    """What happens next for a jam that was just created."""
+    state = launch.launch_state(jam)
+    if state == launch.WAITING:
+        return (
+            "Its showcase tags are made, and its launch message posted, when it starts."
+        )
+    if state == launch.MISSED:
+        return (
+            "It is already over, so it does not launch by itself. Press Finish "
+            "setup if it needs its showcase tags."
+        )
+    return (
+        "Its start has passed, so it launches within a minute: its showcase "
+        "tags are made and its launch message, if it has one, is posted."
+    )
+
+
+def shared_parts(setup: JamDiscordSetup) -> list[dict]:
+    """The Discord pieces every jam shares, with their ids once they exist."""
     return [
         {"label": f"{CATEGORY_NAME} category", "id": setup.category_id},
         *(
@@ -720,6 +849,13 @@ def discord_parts(setup: JamDiscordSetup, jam: Jam) -> list[dict]:
             for key in JAM_CHANNEL_COLUMNS
         ),
         {"label": f"@{ROLE_NAME} role", "id": setup.role_id},
+    ]
+
+
+def discord_parts(setup: JamDiscordSetup, jam: Jam) -> list[dict]:
+    """Every Discord piece the jam relies on, with its id once it exists."""
+    return [
+        *shared_parts(setup),
         {
             "label": f"“{jam.tag_name}” showcase tag",
             "id": jam.showcase_tag_id,
@@ -777,29 +913,13 @@ def _utc_label(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%d %H:%M UTC")
 
 
-async def set_up_discord(db_session: AsyncSession, jam: Jam) -> JamSetupReport:
-    """Run Discord setup for a jam and save whatever ids it produced."""
-    try:
-        client = get_admin_discord_client()
-    except DiscordAdminError:
-        report = JamSetupReport()
-        report.errors.append("The Discord bot token is not configured.")
-        return report
-    # One setup run per guild at a time. A second run waits, then reads what
-    # the first one made and finds nothing left to create.
-    async with store.guild_lock(db_session, jam.guild_id):
-        await db_session.refresh(jam)
-        setup = await store.get_or_create_setup(db_session, jam.guild_id)
-        try:
-            report = await run_jam_setup(client, setup, jam)
-        finally:
-            # Ids recorded before a failure are kept, so the next run does
-            # not create those pieces a second time.
-            await db_session.commit()
-    return report
-
-
-def flash_setup_report(request: Request, report: JamSetupReport, done: str) -> None:
+def flash_setup_report(
+    request: Request,
+    report: JamSetupReport,
+    done: str,
+    *,
+    fix: str = "press Finish setup",
+) -> None:
     """Tell the admin what setup did and what is left."""
     made = [*report.created, *(f"{label} (already there)" for label in report.adopted)]
     summary = done + (f" Set up: {', '.join(made)}." if made else "")
@@ -812,7 +932,7 @@ def flash_setup_report(request: Request, report: JamSetupReport, done: str) -> N
         request,
         "Discord setup is not finished. "
         + " ".join(error.rstrip(".") + "." for error in report.errors)
-        + " Fix the problem, then press Finish setup.",
+        + f" Fix the problem, then {fix}.",
     )
 
 
@@ -874,6 +994,9 @@ async def render_jam_form(
     status_code: int = 200,
 ) -> TemplateResponse:
     """Render the create form (``jam`` is None) or the edit form."""
+    message = (
+        None if jam is None else await launch.get_launch_message(db_session, jam.id)
+    )
     return await render(
         request,
         db_session,
@@ -883,6 +1006,13 @@ async def render_jam_form(
         guild=guild,
         jam=jam,
         form_data=form_data or read_jam_form({}),
+        launch_message=message,
+        launch_message_editable=jam is None
+        or launch.launch_message_is_editable(jam, message),
+        launched=jam is not None and jam.launched_at is not None,
+        news_channel_name=CHANNEL_NAMES[launch.LAUNCH_CHANNEL_KEY],
+        role_name=ROLE_NAME,
+        message_content_max=MESSAGE_CONTENT_MAX,
         errors=errors,
     )
 
@@ -947,9 +1077,8 @@ async def render_jam_detail(
     )
     voting_ends_at = store.as_utc(jam.voting_ends_at) if jam.voting_ends_at else None
     now = datetime.now(UTC)
-    setup = await store.get_setup(db_session, jam.guild_id) or JamDiscordSetup(
-        guild_id=jam.guild_id
-    )
+    setup = await _setup_or_blank(db_session, jam.guild_id)
+    state = launch.launch_state(jam, now)
     return await render(
         request,
         db_session,
@@ -960,6 +1089,14 @@ async def render_jam_detail(
         jam=jam,
         discord_parts=discord_parts(setup, jam),
         setup_finished=not setup.missing_parts and not jam.missing_tags,
+        launch_state=state,
+        launched_at=store.as_utc(jam.launched_at) if jam.launched_at else None,
+        launch_tried_at=(
+            store.as_utc(jam.launch_tried_at) if jam.launch_tried_at else None
+        ),
+        has_launch_message=any(
+            message.kind == JAM_MESSAGE_LAUNCH for message in messages
+        ),
         teams=team_rows,
         entries=entry_rows,
         entry_team_ids={row["team_id"] for row in entry_rows if row["team_id"]},

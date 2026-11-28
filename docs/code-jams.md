@@ -6,17 +6,85 @@ watch for when running one.
 ## Setup
 
 Jams are managed at `/admin/bot/guilds/<guild id>/jams` (sidebar link
-"Code Jams"). Creating a jam runs the Discord setup. The button on the jam's
-page runs it again: "Finish setup" while something is missing, "Check setup"
-after. It is safe to repeat.
+"Code Jams"). Creating or editing a jam creates nothing in Discord. The
+Discord pieces come in two sets, made at two times.
 
-Setup makes what is missing:
+**The shared pieces** are made by the "Set up channels and role" button on the
+Code Jams list page. It needs no jam, so it can be pressed before the first
+one exists:
 
 - a `Code Jams` category;
 - `#jam-news`, where members can read and only the bot and server admins post;
 - `#jam-chat`, for talk and for team threads;
-- a `#jam-showcase` forum, with one tag for the jam and one for its year;
+- a `#jam-showcase` forum;
 - a `Jammer` role with no permissions, pinged with jam news.
+
+The page lists each piece as Ready or Missing. The button makes only what is
+missing and is safe to press again; once everything is there it reads "Check
+channels and role". Errors from Discord are shown on the page.
+
+**A jam's own pieces** are its two showcase tags, one for the jam and one for
+its year. They are made when the jam starts: that is its launch.
+
+### Launch
+
+When a jam's start time passes, the bot asks the web app to launch it. This
+happens within about a minute of the start. The launch:
+
+1. makes any shared piece that is still missing;
+2. makes the jam's two showcase tags;
+3. marks the jam launched, and releases its launch message if it has one.
+
+A launch happens once. If a step fails, the reason is kept on the jam's page
+and the launch is tried again every minute for as long as the jam is on (until
+its last date). Nothing is posted until it works. The jam's page shows the
+launch as Not yet, Launching, Failed (with the reason and the time of the last
+try) or Done.
+
+"Finish setup" on the jam's page runs the same step by hand. Before the start
+it makes the tags early and launches nothing. After the start, a run that
+leaves nothing missing is the launch, so it is the way to retry at once after
+fixing a problem. The automatic launch and the button cannot run for the same
+server at the same time; whichever is second finds the work done.
+
+A jam that ended without ever launching is not launched automatically. "Finish
+setup" still launches it, but its launch message is not posted: it shows as
+failed, too late to send.
+
+Between the start and the launch the jam has no tags. Entries posted then are
+recorded as usual and tagged by the bot's next check after the launch.
+
+**A jam created with a start time already in the past launches on the next
+check, within a minute, and posts its launch message then, with the ping.**
+The same goes for editing a jam's start into the past. Leave the launch
+message empty if that is not wanted.
+
+### Launch message
+
+The jam's create and edit form has an optional "Launch message". It is posted
+once in `#jam-news`, with the `Jammer` ping, when the jam launches: after the
+tags are made, never before. Empty means no message.
+
+- Until the launch it follows the jam's start time: edit the dates and it
+  moves with them. It can be changed or removed on the jam's edit form.
+- If the launch fails for a while, the message waits and is posted when the
+  launch works, however late that is. (An ordinary scheduled message is
+  dropped when it is more than 6 hours late; the launch message counts its 6
+  hours from the launch, not from the start.)
+- Once posted it cannot be changed. A jam that launched without one cannot be
+  given one afterwards; schedule an ordinary message instead.
+- It is listed with the jam's scheduled messages, marked "Launch message",
+  with its state. If Discord refuses the post it shows as failed there, with
+  the reason and the same "Send now" as any message.
+
+It is stored as a jam message with `kind` `launch` (not a column on the jam),
+so it is claimed, posted exactly once, retried and reported by the same code
+as scheduled messages. Each jam can have one.
+
+Jams that had already started when this was deployed count as launched. They
+are not launched again and get no launch message.
+
+### Reuse
 
 Setup reuses a piece that already exists instead of making a second one:
 
@@ -27,7 +95,9 @@ Setup reuses a piece that already exists instead of making a second one:
   has a `Jammer` role that grants any, setup reports an error and makes no
   role: rename that role or clear its permissions, then run setup again;
 - the showcase can be a forum the server already has. Pick it under "Showcase
-  forum" on the Code Jams list page and setup makes no `#jam-showcase`.
+  forum" on the Code Jams list page and setup makes no `#jam-showcase`;
+- a showcase tag of the same name is reused, so a jam whose tags already exist
+  launches without making any.
 
 The bot needs these permissions:
 
@@ -46,6 +116,12 @@ Without Manage Threads, entries go untagged. Without the mention permission,
 jam news posts but pings nobody. Neither shows an error in Discord.
 
 One jam is open at a time, and the next jam reuses the same channels and role.
+
+Deploys: the web app and the bot do not restart at the same moment. A bot
+that cannot reach the launch step (an older web app, an error, a timeout)
+logs it and still posts scheduled messages. An older bot never asks for
+launches, so jams and launch messages wait until the new bot runs; scheduled
+messages are not affected.
 
 ## Commands
 

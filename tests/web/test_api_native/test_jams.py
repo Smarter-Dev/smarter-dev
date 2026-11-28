@@ -7,6 +7,7 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -18,8 +19,10 @@ from skrift.auth.guards import APIKeyOnly
 
 from smarter_dev.web.api_native import jams as jams_module
 from smarter_dev.web.api_native.jams import GuildJamController
+from smarter_dev.web.api_native.jams import JamLaunchController
 from smarter_dev.web.api_native.jams import JamMessageController
 from smarter_dev.web.api_native.jams import JamWorkController
+from smarter_dev.web.jams import launch
 from smarter_dev.web.jams import results
 from smarter_dev.web.jams import store
 from smarter_dev.web.jams import teams
@@ -27,9 +30,18 @@ from smarter_dev.web.models import JamSubmission
 from smarter_dev.web.models import JamTeam
 from smarter_dev.web.models import JamTeamMember
 from tests.web.jam_helpers import GUILD
+from tests.web.jam_helpers import FakeDiscord
+from tests.web.jam_helpers import discord_error
 from tests.web.jam_helpers import make_jam
 from tests.web.jam_helpers import make_message
 from tests.web.jam_helpers import make_setup
+
+_CONTROLLERS = (
+    JamMessageController,
+    JamLaunchController,
+    GuildJamController,
+    JamWorkController,
+)
 
 
 @pytest.fixture
@@ -40,6 +52,7 @@ def client(db_session) -> Iterator[TestClient]:
         with create_test_client(
             route_handlers=[
                 JamMessageController,
+                JamLaunchController,
                 GuildJamController,
                 JamWorkController,
             ],
@@ -85,13 +98,14 @@ def test_every_route_carries_the_bot_api_guards():
         assert getattr(GuildJamController, name).guards is guards
     for name in ("list_jam_work", "mark_jam_teams_closed", "save_jam_votes"):
         assert getattr(JamWorkController, name).guards is guards
+    assert JamLaunchController.run_jam_launches.guards is guards
     routes = [
         value
-        for controller in (JamMessageController, GuildJamController, JamWorkController)
+        for controller in _CONTROLLERS
         for value in vars(controller).values()
         if hasattr(value, "fn")
     ]
-    assert len(routes) == 13
+    assert len(routes) == 14
     assert all(route.guards is guards for route in routes)
 
 
@@ -99,7 +113,7 @@ def test_every_route_carries_the_bot_api_guards():
 def test_the_app_serves_every_jam_controller(config):
     served = (Path(__file__).parents[3] / config).read_text()
 
-    for controller in (JamMessageController, GuildJamController, JamWorkController):
+    for controller in _CONTROLLERS:
         line = f"  - {controller.__module__}:{controller.__name__}\n"
         assert served.count(line) == 1
 
@@ -450,7 +464,141 @@ async def test_work_for_an_open_jam_is_to_look_for_missed_posts(client, db_sessi
         "find_missed_posts": True,
         "teams_to_close": None,
         "count_votes": False,
+        "tag_until": None,
     }
+
+
+# -- launches -----------------------------------------------------------------
+
+
+@pytest.fixture
+def discord():
+    guild = FakeDiscord()
+    with patch(
+        "smarter_dev.web.jams.launch.get_admin_discord_client", return_value=guild
+    ):
+        yield guild
+
+
+async def _started_jam(db_session, message: str | None = "We are open!"):
+    """A jam that started a moment ago and has not launched."""
+    now = datetime.now(UTC)
+    jam = make_jam(
+        starts_at=now - timedelta(seconds=5),
+        submissions_close_at=now + timedelta(days=30),
+    )
+    db_session.add(jam)
+    await db_session.commit()
+    if message:
+        async with store.guild_lock(db_session, GUILD):
+            await launch.save_launch_message(db_session, jam, message)
+    return jam
+
+
+def test_running_the_launches_with_no_jam_does_nothing(client, discord):
+    response = client.post("/api/jam-launches/run")
+
+    assert response.status_code == 200
+    assert response.json() == {"launches": []}
+    assert discord.calls == []
+
+
+async def test_a_started_jam_is_launched_and_its_message_handed_out_once(
+    client, db_session, discord
+):
+    jam = await _started_jam(db_session)
+
+    assert client.post("/api/jam-messages/claim").json() == {"messages": []}
+    first = client.post("/api/jam-launches/run")
+    second = client.post("/api/jam-launches/run")
+
+    assert first.status_code == 200
+    assert first.json() == {
+        "launches": [
+            {"jam_id": str(jam.id), "guild_id": GUILD, "ok": True, "error": None}
+        ]
+    }
+    assert second.json() == {"launches": []}
+    await db_session.refresh(jam)
+    setup = await store.get_setup(db_session, GUILD)
+    assert jam.launched_at is not None
+    assert jam.showcase_tag_id and jam.year_tag_id
+    [message] = client.post("/api/jam-messages/claim").json()["messages"]
+    assert message["content"] == "We are open!"
+    assert message["channel_id"] == setup.news_channel_id
+    assert message["role_id"] == setup.role_id
+    assert client.post("/api/jam-messages/claim").json() == {"messages": []}
+    # The bot now reads the jam with its tags.
+    body = client.get(f"/api/guilds/{GUILD}/jam").json()
+    assert body["jam"]["showcase_tag_id"] == jam.showcase_tag_id
+    assert body["jam"]["year_tag_id"] == jam.year_tag_id
+
+
+async def test_a_launch_that_fails_is_a_200_that_says_why(client, db_session, discord):
+    jam = await _started_jam(db_session)
+    discord.fail["get_guild_channels"] = discord_error(403)
+
+    response = client.post("/api/jam-launches/run")
+
+    assert response.status_code == 200
+    [item] = response.json()["launches"]
+    assert item["jam_id"] == str(jam.id)
+    assert item["ok"] is False
+    assert "Could not read the server's channels and roles" in item["error"]
+    # Not tried again within the minute, and the message is held.
+    assert client.post("/api/jam-launches/run").json() == {"launches": []}
+    assert client.post("/api/jam-messages/claim").json() == {"messages": []}
+
+
+async def test_a_bot_that_never_asks_for_launches_still_gets_scheduled_messages(
+    client, db_session, discord
+):
+    """A bot from before launches existed: it only claims."""
+    jam = await _started_jam(db_session)
+    db_session.add(make_setup())
+    db_session.add(
+        make_message(
+            jam, content="Scheduled", send_at=datetime.now(UTC) - timedelta(seconds=1)
+        )
+    )
+    await db_session.commit()
+
+    messages = client.post("/api/jam-messages/claim").json()["messages"]
+
+    assert [message["content"] for message in messages] == ["Scheduled"]
+    assert discord.calls == []
+    row = await launch.get_launch_message(db_session, jam.id)
+    assert row.status == "pending"
+
+
+async def test_a_jam_before_its_launch_is_read_without_tags(client, db_session):
+    """Nothing the bot reads breaks while the jam has no tags yet."""
+    await _started_jam(db_session, message=None)
+    db_session.add(make_setup())
+    await db_session.commit()
+
+    body = client.get(f"/api/guilds/{GUILD}/jam").json()
+    recorded = client.post(
+        f"/api/guilds/{GUILD}/jam/submissions",
+        json={"thread_id": "700", "author_id": "9"},
+    )
+    [work] = _work(client)
+
+    assert body["jam"]["showcase_tag_id"] is None
+    assert body["jam"]["year_tag_id"] is None
+    assert recorded.status_code == 200 and recorded.json()["ok"] is True
+    assert work["tag_ids"] == []
+    assert work["tag_until"] is None
+    assert work["known_posts"] == ["700"]
+
+
+async def test_work_says_until_when_recorded_posts_are_tagged(client, db_session):
+    launched_at = datetime.now(UTC) - timedelta(minutes=10)
+    await _open_jam(db_session, showcase_tag_id="31", launched_at=launched_at)
+
+    [work] = _work(client)
+
+    assert work["tag_until"] == (launched_at + results.TAG_CATCH_UP).isoformat()
 
 
 def test_no_work_without_a_jam(client):

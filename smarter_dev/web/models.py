@@ -6558,6 +6558,11 @@ JAM_MESSAGE_CHANNEL_KEYS: tuple[str, ...] = ("news", "chat")
 
 JAM_MESSAGE_STATUSES: tuple[str, ...] = ("pending", "sending", "sent", "failed")
 
+# A jam's launch message is written on the jam's form and waits for the jam
+# to launch; every other message is scheduled for a time of its own.
+JAM_MESSAGE_SCHEDULED = "scheduled"
+JAM_MESSAGE_LAUNCH = "launch"
+
 
 class JamDiscordSetup(Base):
     """The Discord category, channels and role a guild's jams share.
@@ -6638,6 +6643,18 @@ class Jam(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # When the jam's own Discord pieces were made at its start, which is also
+    # what releases its launch message. ``None`` until then.
+    launched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When launching was last tried, and why that try failed (``None`` once a
+    # try succeeds). A failed launch is tried again.
+    launch_tried_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    launch_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     created_by: Mapped[str] = mapped_column(String(100), nullable=False)
 
     messages: Mapped[list["JamMessage"]] = relationship(
@@ -6666,6 +6683,8 @@ class Jam(Base):
 class JamMessage(Base):
     """A one-off message scheduled into one of a jam's channels.
 
+    A jam's launch message is one of these with ``kind`` ``launch``.
+
     The bot claims a due message (``pending`` -> ``sending``) before it posts,
     so a message is handed to the bot once. That is not a promise of one post:
     the bot's REST client may ask Discord again after a timeout. A send the bot
@@ -6685,6 +6704,15 @@ class JamMessage(Base):
             "channel_key IN ('news', 'chat')",
             name="channel_key",
         ),
+        CheckConstraint("kind IN ('scheduled', 'launch')", name="kind"),
+        # A jam has at most one launch message.
+        Index(
+            "uq_jam_messages_launch",
+            "jam_id",
+            unique=True,
+            postgresql_where=text("kind = 'launch'"),
+            sqlite_where=text("kind = 'launch'"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -6701,6 +6729,14 @@ class JamMessage(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     mention_role: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     send_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # ``launch`` for the jam's launch message: it is held until the jam has
+    # launched, and its ``send_at`` follows the jam's start until then.
+    kind: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=JAM_MESSAGE_SCHEDULED,
+        server_default=JAM_MESSAGE_SCHEDULED,
+    )
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     claimed_at: Mapped[datetime | None] = mapped_column(

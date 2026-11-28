@@ -55,10 +55,27 @@
                     <label for="winners_at">Winners date (UTC, optional)</label>
                     <input type="datetime-local" id="winners_at" name="winners_at" value="{{ form_data.winners_at or '' }}">
 
-                    {% if jam %}
-                    <p class="sk-text-muted">Saving changes nothing in Discord. If the tag or the start year changes, press Finish setup on the jam afterwards.</p>
+                    <label for="launch_message">Launch message (optional)</label>
+                    {% if launch_message_editable %}
+                    <textarea id="launch_message" name="launch_message" rows="6" maxlength="{{ message_content_max }}">{{ form_data.launch_message or '' }}</textarea>
+                    <small class="sk-text-muted">
+                        Posted once in #{{ news_channel_name }} with a ping of @{{ role_name }} when the jam launches: at its start time, after its showcase tags are made.
+                        If the start time changes before then, the message moves with it. Leave it empty for no message.
+                        {% if launched %}The jam has launched and this message has not been posted yet.{% endif %}
+                    </small>
+                    {% elif launch_message %}
+                    <textarea id="launch_message" rows="6" disabled>{{ launch_message.content }}</textarea>
+                    <small class="sk-text-muted">This message has been posted, or the bot is posting it now. It can no longer be changed.</small>
                     {% else %}
-                    <p class="sk-text-muted">Creating the jam also creates whatever is missing in Discord: the jam channels, the role and the two showcase tags. Members can see new channels straight away.</p>
+                    <p class="sk-text-muted" id="launch_message">This jam launched without a launch message. To post one now, schedule a message on the jam's page.</p>
+                    {% endif %}
+
+                    {% if jam and launched %}
+                    <p class="sk-text-muted">Saving changes nothing in Discord. If the tag or the start year changes, press Finish setup on the jam afterwards.</p>
+                    {% elif jam %}
+                    <p class="sk-text-muted">Saving changes nothing in Discord. The jam's two showcase tags are made when it starts.</p>
+                    {% else %}
+                    <p class="sk-text-muted">Creating the jam creates nothing in Discord. Its two showcase tags are made when it starts. The jam channels and the role are made by the button on the Code Jams page. A jam created with a start time that has already passed launches within a minute, and its launch message is posted then.</p>
                     {% endif %}
 
                     <div style="margin-top:1rem;">

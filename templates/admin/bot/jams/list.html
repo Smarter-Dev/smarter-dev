@@ -24,6 +24,35 @@
         </div>
         <p class="sk-text-muted">Every jam uses the same channels and role. A server runs one jam at a time.</p>
 
+        <div class="sk-panel">
+            <div class="sk-panel-head">Channels and role</div>
+            <div class="sk-panel-body">
+                <table class="sk-admin-table">
+                    <tbody>
+                        {% for part in shared_parts %}
+                        <tr>
+                            <th>{{ part.label }}</th>
+                            <td>
+                                {% if part.id %}<span class="sk-pill sk-pill-published">Ready</span> <code>{{ part.id }}</code>{% else %}<span class="sk-pill sk-pill-draft">Missing</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                <form method="post" action="/admin/bot/guilds/{{ guild.id }}/jams/setup-discord" style="margin-top:1rem;">
+{{ csrf_field() }}
+                    {% if not shared_ready %}
+                    <button type="submit" class="sk-btn">Set up channels and role</button>
+                    <small class="sk-text-muted">Creates only what is missing. Anything that already exists under the same name is reused. Members can see new channels straight away.</small>
+                    {% else %}
+                    <button type="submit" class="sk-btn-outline sk-btn-small">Check channels and role</button>
+                    <small class="sk-text-muted">Recreates anything that was deleted in Discord.</small>
+                    {% endif %}
+                </form>
+                <p class="sk-text-muted" style="margin-top:1rem;">A jam's two showcase tags are not made here. They are made when the jam starts, along with anything above that is still missing.</p>
+            </div>
+        </div>
+
         {% if forums %}
         <div class="sk-panel">
             <div class="sk-panel-head">Showcase forum</div>
@@ -32,7 +61,7 @@
 {{ csrf_field() }}
                     <label for="channel_id">Forum for jam entries</label>
                     <select id="channel_id" name="channel_id">
-                        <option value="">New #{{ default_forum_name }} forum, made at setup</option>
+                        <option value="">New #{{ default_forum_name }} forum, made by the button above</option>
                         {% for forum in forums %}
                         <option value="{{ forum.id }}" {% if setup and setup.showcase_channel_id == forum.id %}selected{% endif %}>#{{ forum.name }}</option>
                         {% endfor %}
@@ -69,7 +98,16 @@
                             <td>{{ jam.ends_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
                             <td>{{ jam.tag_name }}, {{ jam.year_tag_name }}</td>
                             <td>
-                                {% if not setup or setup.missing_parts or jam.missing_tags %}
+                                {% set state = launch_states[jam.id] %}
+                                {% if state == "waiting" %}
+                                <span class="sk-pill sk-pill-draft">Launches at its start</span>
+                                {% elif state == "due" %}
+                                <span class="sk-pill sk-pill-draft">Launching</span>
+                                {% elif state == "failed" %}
+                                <span class="sk-pill sk-pill-draft">Launch failed</span>
+                                {% elif state == "missed" %}
+                                <span class="sk-pill sk-pill-draft">Not launched</span>
+                                {% elif not shared_ready or jam.missing_tags %}
                                 <span class="sk-pill sk-pill-draft">Setup not finished</span>
                                 {% else %}
                                 <span class="sk-pill sk-pill-published">Ready</span>

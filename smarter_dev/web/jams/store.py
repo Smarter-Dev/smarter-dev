@@ -31,6 +31,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from smarter_dev.web.models import JAM_MESSAGE_LAUNCH
 from smarter_dev.web.models import Jam
 from smarter_dev.web.models import JamDiscordSetup
 from smarter_dev.web.models import JamMessage
@@ -301,11 +302,22 @@ async def claim_due_messages(
     The claim is one ``UPDATE``, so two callers can never both get the same
     message. A claimed message that cannot be posted (its channel was never
     created, or it is too late) is marked failed here and not returned.
+
+    A jam's launch message is not due until the jam has launched, however
+    long that takes: see :mod:`smarter_dev.web.jams.launch`.
     """
     now = now or datetime.now(UTC)
+    launched = select(Jam.id).where(Jam.launched_at.is_not(None))
     claimed = await session.execute(
         update(JamMessage)
-        .where(JamMessage.status == "pending", JamMessage.send_at <= now)
+        .where(
+            JamMessage.status == "pending",
+            JamMessage.send_at <= now,
+            or_(
+                JamMessage.kind != JAM_MESSAGE_LAUNCH,
+                JamMessage.jam_id.in_(launched),
+            ),
+        )
         .values(status="sending", claimed_at=now)
         .returning(JamMessage.id)
         .execution_options(synchronize_session=False)
