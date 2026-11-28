@@ -229,7 +229,20 @@ kubectl -n smarter-dev delete secret smarter-dev-website-cert
 
 The old Certificate stays owned by the ingress but is no longer reconciled
 (no annotation); it is harmless until deleted except for a failing renewal
-around Dec 11. Do not delete it before the new ingress is serving.
+around Dec 11. Do not delete it before the new ingress is serving. The cluster
+runs cert-manager v1.21.2. As I read it, the ingress-shim only reconciles (and
+so only prunes) ingresses that carry the issuer annotation, so expect the
+Certificate to survive and the delete to be two steps (Certificate, then
+secret). If it was pruned, the first delete reports NotFound; the secret stays
+either way.
+
+## Undoing the apex move
+
+Sending `smarter.dev` back to the cluster is not a DNS-only change. This
+cluster no longer has a `smarter.dev` rule or certificate, so the undo also
+needs this change reverted (restores the apex rule, TLS name and the
+ingress-shim certificate) and a certificate issued; HTTP-01 needs DNS already
+pointing at the cluster, and takes a minute or two after that.
 
 ## URL ownership
 
