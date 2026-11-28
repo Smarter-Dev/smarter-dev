@@ -18,6 +18,8 @@ from smarter_dev.bot import client
 from smarter_dev.bot import jams
 from smarter_dev.bot import leadership
 from smarter_dev.bot.plugins import jams as jams_plugin
+from smarter_dev.bot.services.exceptions import APIError
+from smarter_dev.bot.services.exceptions import NetworkError
 from tests.bot.fake_discord import forbidden
 from tests.bot.fake_discord import not_found
 from tests.bot.fake_discord import server_error
@@ -80,6 +82,11 @@ class FakeApi:
         # What ``/jam-work`` answers, and what its reports are answered with.
         self.work: list[dict] = []
         self.work_reply: dict = {"ok": True, "reason": None}
+        # What ``/jam-launches/run`` answers, or the error it raises instead.
+        self.launches: list[dict] = []
+        self.launch_error: Exception | None = None
+        self.launch_hangs = False
+        self.timeouts: list[tuple[str, float | None]] = []
 
     def add_team(self, thread_id: int = THREAD, *members: int, name: str = "Elves"):
         self.teams[str(thread_id)] = {
@@ -123,10 +130,18 @@ class FakeApi:
             return SimpleNamespace(json=lambda: {"jams": work})
         return SimpleNamespace(json=lambda: self.body)
 
-    async def post(self, path, json_data=None):
+    async def post(self, path, json_data=None, timeout=None):
         if any(path.endswith(suffix) for suffix in self.fail_posts):
             raise RuntimeError("api down")
         self.posts.append((path, json_data))
+        if path == "/jam-launches/run":
+            self.timeouts.append((path, timeout))
+            if self.launch_hangs:
+                await asyncio.Event().wait()
+            if self.launch_error is not None:
+                raise self.launch_error
+            launches = list(self.launches)
+            return SimpleNamespace(json=lambda: {"launches": launches})
         if any(path.endswith(suffix) for suffix in self.lose_replies):
             self._jam_post(path[len(JAM_API) + 1 :].split("/"), json_data)
             raise RuntimeError("timed out")
@@ -2010,6 +2025,203 @@ async def test_poll_posts_only_when_this_process_is_acting(wired, monkeypatch):
 
     wired.rest.create_message.assert_awaited_once()
     assert wired.api.posts[-1][0] == "/jam-messages/m1/mark-sent"
+
+
+# -- launches -----------------------------------------------------------------
+
+LAUNCH = "/jam-launches/run"
+
+
+def launched(ok: bool = True, guild: int = GUILD, **overrides) -> dict:
+    item = {
+        "jam_id": "j1",
+        "guild_id": str(guild),
+        "ok": ok,
+        "error": None if ok else "Could not create the tags.",
+    }
+    item.update(overrides)
+    return item
+
+
+async def test_a_poll_runs_the_launches_and_then_posts_what_is_due(wired, monkeypatch):
+    monkeypatch.setattr(leadership, "is_acting", lambda: True)
+    wired.api.launches = [launched()]
+    wired.api.due = [due_message()]
+
+    await jams_plugin.poll_once()
+
+    assert [path for path, _ in wired.api.posts] == [
+        LAUNCH,
+        "/jam-messages/claim",
+        "/jam-messages/m1/mark-sent",
+    ]
+    # A launch makes things in Discord, so it is given longer than a claim.
+    assert wired.api.timeouts == [(LAUNCH, jams.LAUNCH_TIMEOUT_SECONDS)]
+    wired.rest.create_message.assert_awaited_once()
+
+
+def _old_web_app() -> Exception:
+    return APIError("Not Found", status_code=404)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _old_web_app(),
+        APIError("Internal Server Error", status_code=500),
+        APIError("Bad Gateway", status_code=502),
+        NetworkError("timed out"),
+        TimeoutError(),
+        ValueError("not JSON"),
+    ],
+    ids=["404", "500", "502", "network", "timeout", "bad body"],
+)
+async def test_messages_are_still_posted_when_the_launch_call_fails(
+    wired, monkeypatch, caplog, error
+):
+    monkeypatch.setattr(leadership, "is_acting", lambda: True)
+    wired.api.launch_error = error
+    wired.api.due = [due_message()]
+
+    with caplog.at_level(logging.WARNING, logger=jams.logger.name):
+        await jams_plugin.poll_once()
+
+    assert [path for path, _ in wired.api.posts] == [
+        LAUNCH,
+        "/jam-messages/claim",
+        "/jam-messages/m1/mark-sent",
+    ]
+    assert "jam launches could not be run" in caplog.text
+
+
+async def test_a_launch_call_that_hangs_is_given_up_on(wired, monkeypatch, caplog):
+    monkeypatch.setattr(leadership, "is_acting", lambda: True)
+    monkeypatch.setattr(jams, "LAUNCH_WAIT_SECONDS", 0.01)
+    wired.api.launch_hangs = True
+    wired.api.due = [due_message()]
+
+    with caplog.at_level(logging.WARNING, logger=jams.logger.name):
+        await jams_plugin.poll_once()
+
+    assert wired.api.posts[-1][0] == "/jam-messages/m1/mark-sent"
+    assert "jam launches could not be run" in caplog.text
+
+
+async def test_a_launch_answer_that_is_not_a_list_of_launches_is_survived(
+    wired, monkeypatch
+):
+    monkeypatch.setattr(leadership, "is_acting", lambda: True)
+    wired.api.launches = ["nonsense", None]
+    wired.api.due = [due_message()]
+
+    await jams_plugin.poll_once()
+
+    assert wired.api.posts[-1][0] == "/jam-messages/m1/mark-sent"
+
+
+async def test_no_messages_are_claimed_if_this_process_stops_acting_mid_launch(
+    wired, monkeypatch
+):
+    acting = [True]
+    monkeypatch.setattr(leadership, "is_acting", lambda: acting[0])
+    wired.api.due = [due_message()]
+
+    async def stop_acting(api):
+        acting[0] = False
+        return 0
+
+    monkeypatch.setattr(jams, "launch_due_jams", stop_acting)
+
+    await jams_plugin.poll_once()
+
+    assert wired.api.posts == []
+    assert wired.api.due == [due_message()]
+
+
+async def test_launches_are_counted_and_failures_logged(caplog):
+    api = FakeApi()
+    api.launches = [launched(), launched(ok=False, jam_id="j2", guild=5)]
+
+    with caplog.at_level(logging.INFO, logger=jams.logger.name):
+        count = await jams.launch_due_jams(jams.JamApi(api))
+
+    assert count == 1
+    assert "jam j1 launched" in caplog.text
+    assert "jam j2 did not launch: Could not create the tags." in caplog.text
+
+
+async def test_a_launch_drops_what_was_read_about_that_guild_only():
+    api = FakeApi()
+    jam_api = jams.JamApi(api)
+    other = 5
+    await jam_api.guild_jam(str(GUILD))
+    await jam_api.guild_jam(str(other))
+    api.launches = [launched(), launched(ok=False, guild=other)]
+
+    await jams.launch_due_jams(jam_api)
+    await jam_api.guild_jam(str(GUILD))
+    await jam_api.guild_jam(str(other))
+
+    # The launched guild is read again, for its new tags; the other is not.
+    assert api.gets == [
+        f"/guilds/{GUILD}/jam",
+        f"/guilds/{other}/jam",
+        f"/guilds/{GUILD}/jam",
+    ]
+
+
+# -- posts recorded before the jam had its tags --------------------------------
+
+STARTED = datetime(2026, 12, 1, tzinfo=UTC)
+TAG_UNTIL = STARTED + timedelta(minutes=3)
+
+
+async def test_a_post_recorded_before_the_launch_is_tagged_afterwards():
+    fake, rest = FakeApi(), make_rest()
+    fake.work = [
+        jam_work(known_posts=["700", "701", "702"], tag_until=TAG_UNTIL.isoformat())
+    ]
+    rest.fetch_active_threads.return_value = [
+        showcase_post(id=700, created_at=STARTED + timedelta(seconds=20)),
+        # Already tagged: left alone.
+        showcase_post(
+            id=701, created_at=STARTED + timedelta(seconds=30), applied_tag_ids=[31, 32]
+        ),
+        # Made after the catch-up time: an administrator may have untagged it.
+        showcase_post(id=702, created_at=TAG_UNTIL + timedelta(seconds=1)),
+    ]
+
+    await run_work(fake, rest)
+
+    rest.edit_channel.assert_awaited_once()
+    assert rest.edit_channel.await_args.args == (700,)
+    assert rest.edit_channel.await_args.kwargs["applied_tags"] == [31, 32]
+    assert fake.posts == []
+
+
+@pytest.mark.parametrize(
+    ("work", "post"),
+    [
+        ({}, {}),
+        ({"tag_until": None}, {}),
+        ({"tag_until": TAG_UNTIL.isoformat(), "tag_ids": []}, {}),
+        ({"tag_until": TAG_UNTIL.isoformat()}, {"is_archived": True}),
+        (
+            {"tag_until": TAG_UNTIL.isoformat()},
+            {"created_at": STARTED - timedelta(seconds=1)},
+        ),
+    ],
+    ids=["old web app", "not launched", "no tags", "archived", "before the jam"],
+)
+async def test_recorded_posts_are_otherwise_left_untagged(work, post):
+    fake, rest = FakeApi(), make_rest()
+    fake.work = [jam_work(known_posts=["700"], **work)]
+    values = {"created_at": STARTED + timedelta(seconds=20), **post}
+    rest.fetch_active_threads.return_value = [showcase_post(id=700, **values)]
+
+    await run_work(fake, rest)
+
+    rest.edit_channel.assert_not_awaited()
 
 
 async def test_jam_work_runs_only_when_this_process_is_acting(wired, monkeypatch):

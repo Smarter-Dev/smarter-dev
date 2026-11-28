@@ -39,9 +39,15 @@ def _jam_api() -> jams.JamApi | None:
 
 
 async def poll_once() -> None:
-    """Post what is due, if this process is the one acting."""
+    """Launch and post what is due, if this process is the one acting."""
     api = _jam_api()
     if api is None or not leadership.is_acting():
+        return
+    # First, so a jam's launch message goes out on the tick that launches it.
+    # Not tracked: the web app does the work, and nothing is lost if this
+    # process stops while waiting for the answer.
+    await jams.launch_due_jams(api)
+    if not leadership.is_acting():
         return
     # Tracked: a shutdown waits for a claimed message to be posted and reported.
     await leadership.run_accepted(jams.post_due_messages(api, plugin.bot.rest))

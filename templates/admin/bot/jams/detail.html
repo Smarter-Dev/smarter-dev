@@ -59,11 +59,30 @@
                         {% endfor %}
                     </tbody>
                 </table>
+                <p style="margin-top:1rem;">
+                    <strong>Launch:</strong>
+                    {% if launch_state == "launched" %}
+                    <span class="sk-pill sk-pill-published">Done</span> {{ launched_at.strftime("%Y-%m-%d %H:%M") }} UTC
+                    {% elif launch_state == "waiting" %}
+                    <span class="sk-pill sk-pill-draft">Not yet</span>
+                    <span class="sk-text-muted">When the jam starts ({{ jam.starts_at.strftime("%Y-%m-%d %H:%M") }} UTC), its showcase tags and anything else missing above are made{% if has_launch_message %}, then its launch message is posted{% endif %}.</span>
+                    {% elif launch_state == "due" %}
+                    <span class="sk-pill sk-pill-draft">Starting</span>
+                    <span class="sk-text-muted">The bot launches the jam within a minute.</span>
+                    {% elif launch_state == "failed" %}
+                    <span class="sk-pill sk-pill-draft">Failed</span>
+                    {{ jam.launch_error }}
+                    <span class="sk-text-muted">Last tried {{ launch_tried_at.strftime("%Y-%m-%d %H:%M") }} UTC. It is tried again every minute{% if has_launch_message %}, and the launch message waits until it works{% endif %}. Fix the problem, or press Finish setup to try now.</span>
+                    {% else %}
+                    <span class="sk-pill sk-pill-draft">Not launched</span>
+                    <span class="sk-text-muted">The jam ended without launching, so it is no longer tried. Finish setup launches it.{% if jam.launch_error %} Last error: {{ jam.launch_error }}{% endif %}</span>
+                    {% endif %}
+                </p>
                 <form method="post" action="{{ jam_url }}/setup" style="margin-top:1rem;">
 {{ csrf_field() }}
                     {% if not setup_finished %}
                     <button type="submit" class="sk-btn">Finish setup</button>
-                    <small class="sk-text-muted">Creates only what is missing. Anything that already exists under the same name is reused.</small>
+                    <small class="sk-text-muted">Creates only what is missing. Anything that already exists under the same name is reused.{% if launch_state == "waiting" %} You do not have to: this happens by itself when the jam starts.{% endif %}</small>
                     {% else %}
                     <button type="submit" class="sk-btn-outline sk-btn-small">Check setup</button>
                     <small class="sk-text-muted">Recreates anything that was deleted in Discord.</small>
@@ -241,7 +260,16 @@
                         {% for message in messages %}
                         {% set stuck = message.id in stuck_ids %}
                         <tr>
-                            <td style="white-space:nowrap;">{{ message.send_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+                            {% set is_launch = message.kind == "launch" %}
+                            <td style="white-space:nowrap;">
+                                {% if is_launch %}<span class="sk-pill sk-pill-draft">Launch message</span><br>{% endif %}
+                                {% if is_launch and message.status == "pending" and launch_state != "launched" %}
+                                When the jam launches
+                                <div class="sk-text-muted" style="font-size:0.85rem;">{% if launch_state == "waiting" %}{{ jam.starts_at.strftime("%Y-%m-%d %H:%M") }} UTC{% elif launch_state == "missed" %}The jam ended without launching{% else %}Waiting for the launch{% endif %}</div>
+                                {% else %}
+                                {{ message.send_at.strftime("%Y-%m-%d %H:%M") }} UTC
+                                {% endif %}
+                            </td>
                             <td>#{{ channel_names[message.channel_key] }}{% if message.mention_role %}<div class="sk-text-muted" style="font-size:0.85rem;">pings @{{ role_name }}</div>{% endif %}</td>
                             <td><div title="{{ message.content }}">{{ message.content[:80] }}{% if message.content|length > 80 %}...{% endif %}</div></td>
                             <td>
@@ -262,7 +290,7 @@
                             </td>
                             <td style="white-space:nowrap;">
                                 {% if message.status in ("pending", "failed") %}
-                                <a href="{{ jam_url }}/messages/{{ message.id }}/edit" class="sk-btn-outline sk-btn-small">Edit</a>
+                                <a href="{{ jam_url }}/{% if is_launch %}edit#launch_message{% else %}messages/{{ message.id }}/edit{% endif %}" class="sk-btn-outline sk-btn-small">Edit</a>
                                 {% endif %}
                                 {% if message.status == "failed" or stuck %}
                                 <form method="post" action="{{ jam_url }}/messages/{{ message.id }}/retry" style="display:inline;">
