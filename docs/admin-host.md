@@ -5,9 +5,8 @@ service. The ingress accepts only `admin.smarter.dev`; `smarter.dev` is served
 by the Cloudflare Worker and has no rule, TLS name or certificate on the
 cluster.
 Production login (`auth.redirect_base_url`) and Python-owned links
-(`ADMIN_BASE_URL`) are on `admin.smarter.dev` as of cutover step 1 (#505), while
-`smarter.dev` still reaches the cluster. Moving `smarter.dev` itself to the
-Cloudflare Worker is a later step.
+(`ADMIN_BASE_URL`) are on `admin.smarter.dev` (#505). The apex `smarter.dev`
+moved to the Cloudflare Worker on Nov 25 2026 and no longer reaches the cluster.
 
 ## Now
 
@@ -236,13 +235,13 @@ Certificate to survive and the delete to be two steps (Certificate, then
 secret). If it was pruned, the first delete reports NotFound; the secret stays
 either way.
 
-## Undoing the apex move
+### Undoing the apex move
 
-Sending `smarter.dev` back to the cluster is not a DNS-only change. This
-cluster no longer has a `smarter.dev` rule or certificate, so the undo also
-needs this change reverted (restores the apex rule, TLS name and the
-ingress-shim certificate) and a certificate issued; HTTP-01 needs DNS already
-pointing at the cluster, and takes a minute or two after that.
+Sending `smarter.dev` back to the cluster (the site repo's
+`docs/production-host.md` undo) is not a DNS-only change. This change must also
+be reverted, which restores the `smarter.dev` rule and a certificate naming it.
+Until HTTP-01 issues that certificate, after DNS points back at the cluster
+(a minute or two), the apex has no valid certificate on the cluster.
 
 ## URL ownership
 
