@@ -1,18 +1,18 @@
 # Python app on admin.smarter.dev
 
 The Python web app, bot API and workers remain behind the `smarter-dev-website`
-service. The ingress accepts both `smarter.dev` and `admin.smarter.dev`.
+service. The ingress accepts only `admin.smarter.dev`; `smarter.dev` is served
+by the Cloudflare Worker and has no rule, TLS name or certificate on the
+cluster.
+
 Production login (`auth.redirect_base_url`) and Python-owned links
-(`ADMIN_BASE_URL`) are on `admin.smarter.dev` as of cutover step 1 (#505), while
-`smarter.dev` still reaches the cluster. Moving `smarter.dev` itself to the
-Cloudflare Worker is a later step.
+(`ADMIN_BASE_URL`) are on `admin.smarter.dev` (#505). The apex `smarter.dev`
+moved to the Cloudflare Worker on Nov 25 2026 and no longer reaches the cluster.
 
 ## Now
 
-1. Point `admin.smarter.dev` at the existing ingress. The ingress alias is
-   additive: both hostnames remain in its TLS entry and rules. Verify
-   cert-manager has issued `smarter-dev-website-cert` with **both** hostnames
-   in its SANs, then confirm HTTPS to the admin host reaches the Python app.
+1. Confirm HTTPS to `admin.smarter.dev` reaches the Python app and presents
+   the `admin-smarter-dev-cert` certificate (SAN `admin.smarter.dev` only).
 2. Prepare the site service key below after its API role is registered.
 
 ## Site service key
@@ -205,6 +205,57 @@ new route return 200 instead of 401.
 3. Deploy the cutover change. Check sign-in on `admin.smarter.dev` with
    Discord, GitHub and Google. The shared cookie lets the public site and
    admin host share the login.
+
+## Cluster certificate
+
+`k8s/certificate.yaml` defines `admin-smarter-dev-cert` (secret
+`admin-smarter-dev-tls`, `admin.smarter.dev` only, `letsencrypt-production`
+HTTP-01). The ingress has no `cert-manager.io/cluster-issuer` annotation, so the
+ingress-shim does not manage it. The old shim-made `smarter-dev-website-cert`
+named `smarter.dev`, whose HTTP-01 challenge now lands on Cloudflare and would
+fail at renewal (about Dec 11 2026; expiry Jan 10 2027).
+
+Order, enforced by `deploy.yaml`: apply `certificate.yaml`, `kubectl wait` until
+Ready, only then apply `site.yaml`. Until that apply, the ingress still serves
+the old secret, so `admin.smarter.dev` is never without a valid certificate. If
+the wait times out the deploy stops before the ingress changes.
+
+`kubectl apply` never deletes, so after the roll is verified clean up by hand:
+
+```
+kubectl -n smarter-dev delete certificate smarter-dev-website-cert
+kubectl -n smarter-dev delete secret smarter-dev-website-cert
+```
+
+The old Certificate stays owned by the ingress but is no longer reconciled
+(no annotation); it is harmless until deleted except for a failing renewal
+around Dec 11. Do not delete it before the new ingress is serving. The cluster
+runs cert-manager v1.21.2. As I read it, the ingress-shim only reconciles (and
+so only prunes) ingresses that carry the issuer annotation, so expect the
+Certificate to survive and the delete to be two steps (Certificate, then
+secret). If it was pruned, the first delete reports NotFound; the secret stays
+either way.
+
+### Undoing the apex move
+
+Sending `smarter.dev` back to the cluster (the site repo's
+`docs/production-host.md` undo) is not a DNS-only change: the cluster has no
+`smarter.dev` rule and no certificate naming it.
+
+Do not undo by reverting this change. A revert points the ingress back at the
+`smarter-dev-website-cert` secret, which is deleted in the cleanup above, so
+`admin.smarter.dev` would also be without a valid certificate until a new one
+is issued. Instead, add to it:
+
+1. Point the apex DNS back at the cluster first. HTTP-01 for `smarter.dev`
+   cannot succeed before that.
+2. Add a second Certificate for `smarter.dev` with its own secret, and wait
+   for it to be Ready.
+3. Add the `smarter.dev` rule and a second TLS entry using that secret to the
+   ingress in `k8s/site.yaml`.
+
+Between steps 1 and 3 (a minute or two once DNS has moved) the apex is served
+with the wrong certificate. `admin.smarter.dev` is unaffected throughout.
 
 ## URL ownership
 
