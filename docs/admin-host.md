@@ -4,6 +4,7 @@ The Python web app, bot API and workers remain behind the `smarter-dev-website`
 service. The ingress accepts only `admin.smarter.dev`; `smarter.dev` is served
 by the Cloudflare Worker and has no rule, TLS name or certificate on the
 cluster.
+
 Production login (`auth.redirect_base_url`) and Python-owned links
 (`ADMIN_BASE_URL`) are on `admin.smarter.dev` (#505). The apex `smarter.dev`
 moved to the Cloudflare Worker on Nov 25 2026 and no longer reaches the cluster.
