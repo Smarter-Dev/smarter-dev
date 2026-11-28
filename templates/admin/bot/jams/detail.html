@@ -298,10 +298,12 @@
                                     <button type="submit" class="sk-btn-outline sk-btn-small">Send now</button>
                                 </form>
                                 {% endif %}
+                                {% if not is_launch or message.status in ("pending", "failed") %}
                                 <form method="post" action="{{ jam_url }}/messages/{{ message.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this message?')">
 {{ csrf_field() }}
                                     <button type="submit" class="sk-btn-outline sk-btn-small sk-btn-danger">Delete</button>
                                 </form>
+                                {% endif %}
                             </td>
                         </tr>
                         {% endfor %}

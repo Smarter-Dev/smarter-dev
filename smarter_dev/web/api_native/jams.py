@@ -235,6 +235,7 @@ def _work_json(work: results.JamWork) -> dict[str, Any]:
         ),
         "known_posts": list(work.known_posts),
         "tag_until": work.tag_until.isoformat() if work.tag_until else None,
+        "removed_posts": list(work.removed_posts),
         "find_missed_posts": work.find_missed_posts,
         "teams_to_close": None
         if work.teams_to_close is None

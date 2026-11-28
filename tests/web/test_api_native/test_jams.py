@@ -16,6 +16,7 @@ from litestar.plugins.pydantic import PydanticPlugin
 from litestar.testing import TestClient
 from litestar.testing import create_test_client
 from skrift.auth.guards import APIKeyOnly
+from sqlalchemy import select
 
 from smarter_dev.web.api_native import jams as jams_module
 from smarter_dev.web.api_native.jams import GuildJamController
@@ -465,6 +466,7 @@ async def test_work_for_an_open_jam_is_to_look_for_missed_posts(client, db_sessi
         "teams_to_close": None,
         "count_votes": False,
         "tag_until": None,
+        "removed_posts": [],
     }
 
 
@@ -599,6 +601,33 @@ async def test_work_says_until_when_recorded_posts_are_tagged(client, db_session
     [work] = _work(client)
 
     assert work["tag_until"] == (launched_at + results.TAG_CATCH_UP).isoformat()
+
+
+async def test_work_stops_asking_for_tags_an_hour_after_the_launch(client, db_session):
+    launched_at = datetime.now(UTC) - results.TAG_CATCH_UP_FOR - timedelta(minutes=1)
+    await _open_jam(db_session, showcase_tag_id="31", launched_at=launched_at)
+
+    [work] = _work(client)
+
+    assert work["tag_until"] is None
+
+
+async def test_work_names_the_posts_an_administrator_removed(client, db_session):
+    jam = await _open_jam(db_session, showcase_tag_id="31")
+    _post_entry(client, "700", "9")
+    _post_entry(client, "701", "10")
+    entry = await db_session.scalar(
+        select(JamSubmission).where(
+            JamSubmission.jam_id == jam.id, JamSubmission.thread_id == "701"
+        )
+    )
+    entry.removed_at = datetime.now(UTC)
+    await db_session.commit()
+
+    [work] = _work(client)
+
+    assert work["known_posts"] == ["700", "701"]
+    assert work["removed_posts"] == ["701"]
 
 
 def test_no_work_without_a_jam(client):

@@ -52,7 +52,14 @@ setup" still launches it, but its launch message is not posted: it shows as
 failed, too late to send.
 
 Between the start and the launch the jam has no tags. Entries posted then are
-recorded as usual and tagged by the bot's next check after the launch.
+recorded as usual and tagged by the bot's next check after the launch. The bot
+does this for an hour after the launch and then stops, so a tag a moderator
+takes off a post later stays off. A post an administrator removed from the jam
+is not tagged.
+
+Moving the start of a jam whose launch failed clears the failure: the page
+shows the new start as not yet reached, or as launching, and the next check
+tries again without waiting.
 
 **A jam created with a start time already in the past launches on the next
 check, within a minute, and posts its launch message then, with the ping.**
@@ -71,8 +78,10 @@ tags are made, never before. Empty means no message.
   launch works, however late that is. (An ordinary scheduled message is
   dropped when it is more than 6 hours late; the launch message counts its 6
   hours from the launch, not from the start.)
-- Once posted it cannot be changed. A jam that launched without one cannot be
-  given one afterwards; schedule an ordinary message instead.
+- Once posted, or while the bot is posting it, it cannot be changed or
+  deleted. Before that it can be deleted from the jam's message list as well
+  as on the form. A jam that launched without one cannot be given one
+  afterwards; schedule an ordinary message instead.
 - It is listed with the jam's scheduled messages, marked "Launch message",
   with its state. If Discord refuses the post it shows as failed there, with
   the reason and the same "Send now" as any message.
@@ -83,6 +92,19 @@ as scheduled messages. Each jam can have one.
 
 Jams that had already started when this was deployed count as launched. They
 are not launched again and get no launch message.
+
+**Rolling back.** Only the web app from this version on holds a launch message
+until the launch. Two things to know before going back past it:
+
+- A web app from before this version treats a launch message as an ordinary
+  scheduled message. It hands it to the bot as soon as the jam's start time
+  passes, whether or not the launch has run. If a jam with a pending launch
+  message is about to start, delete the message or expect it at the start.
+- Downgrading the migration `d9f3b7a1e6c2` drops the `kind` column, so every
+  launch message becomes an ordinary scheduled message and stays one after
+  upgrading again. Such a jam could then be given a second launch message on
+  its form, and both would post. After a downgrade and upgrade, delete the
+  old message from the jam's list before adding a launch message.
 
 ### Reuse
 

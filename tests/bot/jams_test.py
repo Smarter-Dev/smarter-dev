@@ -2224,6 +2224,43 @@ async def test_recorded_posts_are_otherwise_left_untagged(work, post):
     rest.edit_channel.assert_not_awaited()
 
 
+async def test_a_post_an_administrator_removed_is_not_tagged():
+    fake, rest = FakeApi(), make_rest()
+    fake.work = [
+        jam_work(
+            known_posts=["700", "701"],
+            removed_posts=["701"],
+            tag_until=TAG_UNTIL.isoformat(),
+        )
+    ]
+    rest.fetch_active_threads.return_value = [
+        showcase_post(id=700, created_at=STARTED + timedelta(seconds=20)),
+        showcase_post(id=701, created_at=STARTED + timedelta(seconds=30)),
+    ]
+
+    await run_work(fake, rest)
+
+    rest.edit_channel.assert_awaited_once()
+    assert rest.edit_channel.await_args.args == (700,)
+
+
+async def test_tagging_recorded_posts_stops_when_this_process_stops_acting():
+    fake, rest = FakeApi(), make_rest()
+    fake.work = [jam_work(known_posts=["700", "701"], tag_until=TAG_UNTIL.isoformat())]
+    rest.fetch_active_threads.return_value = [
+        showcase_post(id=700, created_at=STARTED + timedelta(seconds=20)),
+        showcase_post(id=701, created_at=STARTED + timedelta(seconds=30)),
+    ]
+    # Acting when the round starts and for the first post, then not.
+    tagged = []
+    rest.edit_channel.side_effect = lambda post, **_: tagged.append(post)
+
+    await run_work(fake, rest, acting=lambda: not tagged)
+
+    assert tagged == [700]
+    assert fake.posts == []
+
+
 async def test_jam_work_runs_only_when_this_process_is_acting(wired, monkeypatch):
     wired.api.work = [jam_work()]
     wired.rest.fetch_active_threads.return_value = [showcase_post(id=701)]

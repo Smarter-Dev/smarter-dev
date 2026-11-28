@@ -31,9 +31,11 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import delete
+from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import update
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from smarter_dev.web.discord_admin_client import DiscordAdminError
@@ -62,6 +64,10 @@ FAILED = "failed"
 LAUNCHED = "launched"
 # Not launched, and over: nothing launches it now but "Finish setup".
 MISSED = "missed"
+
+
+class JamGone(Exception):
+    """The jam was deleted before its setup could run."""
 
 
 @dataclass(frozen=True)
@@ -182,10 +188,16 @@ async def set_up_jam(
     reason in ``launch_error``. ``only_if_due`` is for the automatic launch:
     the jam is read again under the guild's lock, and ``None`` is returned
     without touching Discord if another request launched or tried it first.
+    Raises :class:`JamGone` if the jam was deleted meanwhile.
     """
     client = _client()
     async with store.guild_lock(session, jam.guild_id):
-        await session.refresh(jam)
+        try:
+            await session.refresh(jam)
+        except InvalidRequestError:
+            # Deleted since it was loaded. The rollback also frees the lock.
+            await session.rollback()
+            raise JamGone from None
         now = now or datetime.now(UTC)
         if only_if_due and not _is_due(jam, now):
             await session.commit()
@@ -231,6 +243,10 @@ async def launch_due_jams(
         .where(
             Jam.launched_at.is_(None),
             Jam.starts_at <= now,
+            # A jam that ended unlaunched is never launched from here, so it
+            # is not read again on every poll. Same end as ``Jam.ends_at``.
+            func.coalesce(Jam.winners_at, Jam.voting_ends_at, Jam.submissions_close_at)
+            >= now,
             or_(
                 Jam.launch_tried_at.is_(None),
                 Jam.launch_tried_at <= now - RETRY_EVERY,
@@ -255,10 +271,12 @@ async def _launch(
     guild_id = jam.guild_id
     try:
         report = await set_up_jam(session, jam, now, only_if_due=True)
+    except JamGone:
+        return None
     except Exception:  # noqa: BLE001 - one jam's failure never stops the others
         logger.exception("jam %s: launch stopped on an unexpected error", jam_id)
         await session.rollback()
-        await _record_unexpected(session, jam_id, now)
+        await _record_unexpected(session, jam_id, guild_id, now)
         return LaunchOutcome(jam_id=jam_id, guild_id=guild_id, error=_UNEXPECTED)
     if report is None:
         return None
@@ -271,15 +289,22 @@ async def _launch(
 
 
 async def _record_unexpected(
-    session: AsyncSession, jam_id: UUID, now: datetime
+    session: AsyncSession, jam_id: UUID, guild_id: str, now: datetime
 ) -> None:
-    """Note a try that raised, so it waits its turn like any failed try."""
+    """Note a try that raised, so it waits its turn like any failed try.
+
+    Under the guild's lock, and never over the result of a later try: a
+    Finish setup that ran since then knows more than this does.
+    """
     try:
-        jam = await session.get(Jam, jam_id, populate_existing=True)
-        if jam is not None and jam.launched_at is None:
-            jam.launch_tried_at = now
-            jam.launch_error = _UNEXPECTED
-        await session.commit()
+        async with store.guild_lock(session, guild_id):
+            jam = await session.get(Jam, jam_id, populate_existing=True)
+            if jam is not None and jam.launched_at is None:
+                tried = jam.launch_tried_at
+                if tried is None or store.as_utc(tried) <= now:
+                    jam.launch_tried_at = now
+                    jam.launch_error = _UNEXPECTED
+            await session.commit()
     except Exception:  # noqa: BLE001 - the next poll tries the launch again anyway
         logger.exception("jam %s: could not record the failed launch", jam_id)
         await session.rollback()
@@ -303,6 +328,25 @@ async def get_launch_message(session: AsyncSession, jam_id: UUID) -> JamMessage 
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+async def delete_launch_message(session: AsyncSession, message: JamMessage) -> bool:
+    """Delete a launch message that has not been posted. False if it has.
+
+    Decided by the database on the state this request saw: one the bot
+    claimed a moment ago is being posted and stays, so the jam's page never
+    says it launched without a message it did post.
+    """
+    seen = message.status
+    if seen not in ("pending", "failed"):
+        return False
+    result = await session.execute(
+        delete(JamMessage)
+        .where(JamMessage.id == message.id, JamMessage.status == seen)
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    return result.rowcount == 1
 
 
 def launch_message_is_editable(jam: Jam, message: JamMessage | None) -> bool:

@@ -34,6 +34,7 @@ from skrift.flash import flash_error
 from skrift.flash import flash_success
 from skrift.flash import get_flash_messages
 from skrift.forms.core import verify_csrf
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from smarter_dev.web.bot_admin.campaigns import fetch_guild_or_error
@@ -449,7 +450,13 @@ class JamsAdminController(Controller):
         problem = None
         if is_valid:
             async with store.guild_lock(db_session, guild_id):
-                await db_session.refresh(jam)
+                try:
+                    await db_session.refresh(jam)
+                except InvalidRequestError:
+                    # Deleted while the form was open.
+                    await db_session.rollback()
+                    flash_error(request, "Jam not found.")
+                    return Redirect(path=_jams_path(guild_id))
                 errors = await conflicts(db_session, guild_id, cleaned, jam)
                 if not errors:
                     apply_jam_edit(jam, cleaned)
@@ -495,7 +502,11 @@ class JamsAdminController(Controller):
             flash_error(request, "Jam not found.")
             return Redirect(path=_jams_path(guild_id))
         was_launched = jam.launched_at is not None
-        report = await launch.set_up_jam(db_session, jam)
+        try:
+            report = await launch.set_up_jam(db_session, jam)
+        except launch.JamGone:
+            flash_error(request, "Jam not found.")
+            return Redirect(path=_jams_path(guild_id))
         done = "Discord setup is complete."
         if jam.launched_at is not None and not was_launched:
             done += " The jam is launched."
@@ -678,6 +689,17 @@ class JamsAdminController(Controller):
         _, message = await load_message(db_session, guild_id, jam_id, message_id)
         if message is None:
             flash_error(request, "Message not found.")
+        elif message.kind == JAM_MESSAGE_LAUNCH:
+            # Once posted, or while the bot is posting it, it stays: the page
+            # must not say the jam launched without a message.
+            if await launch.delete_launch_message(db_session, message):
+                flash_success(request, "Message deleted.")
+            else:
+                flash_error(
+                    request,
+                    "The launch message was not deleted: it has been posted, "
+                    "or the bot is posting it now.",
+                )
         else:
             await db_session.delete(message)
             await db_session.commit()
@@ -877,6 +899,13 @@ def apply_jam_edit(jam: Jam, cleaned: dict) -> None:
         jam.showcase_tag_id = None
     if str(cleaned["starts_at"].year) != jam.year_tag_name:
         jam.year_tag_id = None
+    if jam.launched_at is None and store.as_utc(cleaned["starts_at"]) != store.as_utc(
+        jam.starts_at
+    ):
+        # A failed try belongs to the old start. The page shows the new one
+        # as due, not failed, and the next poll tries it without waiting.
+        jam.launch_error = None
+        jam.launch_tried_at = None
     for field, value in cleaned.items():
         setattr(jam, field, value)
 
