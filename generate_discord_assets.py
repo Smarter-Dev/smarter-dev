@@ -14,7 +14,7 @@ fonts, cyan/dark color palette).
 import math
 import random
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 
 BANNER_SEED = 56
 ICON_SEED = 42
@@ -922,17 +922,29 @@ def _snowman(height):
     ball(int(H * 0.52), int(W * 0.30))
     hy = int(H * 0.30)
     ball(hy, int(W * 0.21))
-    # scarf: an arc wrapping under the chin, shoulder to shoulder
-    sw = int(H * 0.065)
-    d.arc([cx - W * 0.30, int(H * 0.33), cx + W * 0.30, int(H * 0.50)], 8, 172,
-          fill=(222, 34, 54, 255), width=sw)
-    for ang in (8, 172):
-        ex = cx + W * 0.30 * math.cos(math.radians(ang))
-        ey = int(H * 0.415) + int(H * 0.085) * math.sin(math.radians(ang))
-        d.ellipse([ex - sw / 2, ey - sw / 2, ex + sw / 2, ey + sw / 2],
-                  fill=(222, 34, 54, 255))
-    d.rectangle([cx + W * 0.12, int(H * 0.44), cx + W * 0.22, int(H * 0.57)],
-                fill=(222, 34, 54, 255))
+    # scarf: a band along the head's lower outline between the two notch points
+    # where the head and body circles cross, clipped to the snowman's silhouette
+    r_h, r_b = int(W * 0.21), int(W * 0.30)
+    by_c = int(H * 0.52)
+    dd = by_c - hy
+    a = (dd * dd + r_h * r_h - r_b * r_b) / (2 * dd)
+    half = math.sqrt(r_h * r_h - a * a)
+    th0 = math.degrees(math.atan2(a, half))          # notch angle on the head circle
+    arc_pts = [(cx + r_h * math.cos(math.radians(t)), hy + r_h * math.sin(math.radians(t)))
+               for t in [th0 + (180 - 2 * th0) * k / 60 for k in range(61)]]
+    sw = int(H * 0.075)
+    red = (222, 34, 54, 255)
+    scarf = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(scarf)
+    sd.line(arc_pts, fill=red, width=sw, joint="curve")
+    tx = cx + int(W * 0.06)
+    sd.rectangle([tx, hy + int(r_h * 0.85), tx + int(W * 0.11), int(H * 0.60)], fill=red)
+    sil = Image.new("L", (W, H), 0)
+    sl = ImageDraw.Draw(sil)
+    sl.ellipse([cx - r_h, hy - r_h, cx + r_h, hy + r_h], fill=255)
+    sl.ellipse([cx - r_b, by_c - r_b, cx + r_b, by_c + r_b], fill=255)
+    im.paste(scarf, (0, 0), ImageChops.multiply(scarf.split()[3], sil))
+    d = ImageDraw.Draw(im)
     d.polygon([(cx + 1 * ss, hy + 2 * ss), (cx + W * 0.26, hy + 6 * ss), (cx + 1 * ss, hy + 9 * ss)],
               fill=(255, 140, 40, 255))
     for ex in (-0.08, 0.08):
@@ -1065,7 +1077,18 @@ def theme_banner_finish(img):
     sheet = Image.new("RGB", (W, H * 3))
     for i, fi in enumerate((0, total // 3, 2 * total // 3)):
         sheet.paste(frames[fi], (0, i * H))
-    pal = sheet.quantize(colors=128, method=Image.Quantize.MEDIANCUT)
+    # small, rare accent colours (carrot nose, bulbs) would be merged away by a
+    # population-weighted palette, so give them a swatch strip with real weight
+    strip = Image.new("RGB", (W, 60))
+    sw_d = ImageDraw.Draw(strip)
+    accents = [(255, 140, 40), (222, 34, 54), (255, 64, 80), XMAS_GREEN, XMAS_GOLD,
+               XMAS_WHITE, (36, 40, 52), (176, 196, 226)]
+    for k, c in enumerate(accents):
+        sw_d.rectangle([k * W // len(accents), 0, (k + 1) * W // len(accents), 60], fill=c)
+    full = Image.new("RGB", (W, H * 3 + 60))
+    full.paste(sheet, (0, 0))
+    full.paste(strip, (0, H * 3))
+    pal = full.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
     quant = [fr.quantize(palette=pal, dither=Image.Dither.NONE) for fr in frames]
     quant[0].save(CHRISTMAS_BANNER_GIF_OUTPUT, save_all=True, append_images=quant[1:],
                   duration=int(1000 / BANNER_GIF_FPS), loop=0, optimize=True)
