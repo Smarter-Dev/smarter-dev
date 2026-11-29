@@ -690,7 +690,7 @@ CHRISTMAS = {
     "trace_colors": [XMAS_RED, XMAS_GREEN, XMAS_WHITE],
     "grid_tint": XMAS_GREEN,
     "trace_brightness": 1.7,
-    "dev": XMAS_RED,
+    "dev": PRIMARY_CYAN,
     "icon_brain_scale": 0.76,
     "icon_brain_dy": -16,
     "icon_trace_alpha": 0.85,
@@ -922,9 +922,9 @@ def _snowman(height):
     ball(int(H * 0.52), int(W * 0.30))
     hy = int(H * 0.30)
     ball(hy, int(W * 0.21))
-    d.rounded_rectangle([cx - W * 0.28, int(H * 0.46), cx + W * 0.28, int(H * 0.52)],
+    d.rounded_rectangle([cx - W * 0.28, int(H * 0.40), cx + W * 0.28, int(H * 0.465)],
                         radius=8, fill=(222, 34, 54, 255))
-    d.rectangle([cx + W * 0.12, int(H * 0.50), cx + W * 0.22, int(H * 0.62)],
+    d.rectangle([cx + W * 0.12, int(H * 0.44), cx + W * 0.22, int(H * 0.57)],
                 fill=(222, 34, 54, 255))
     d.polygon([(cx + 1 * ss, hy + 2 * ss), (cx + W * 0.26, hy + 6 * ss), (cx + 1 * ss, hy + 9 * ss)],
               fill=(255, 140, 40, 255))
