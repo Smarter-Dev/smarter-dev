@@ -513,7 +513,7 @@ def generate_banner(theme=None):
     brain_y = (H - brain_h) // 2
     img.paste(brain, (brain_x, brain_y), brain)
     if theme is not None:
-        img = theme_banner_hat(img, brain_x, brain_y, brain_w, brain_h)
+        img = theme_banner_hat(img, brain_x, brain_y, brain)
 
     # 4. Render text
     text_x = brain_x + brain_w + 30
@@ -571,6 +571,14 @@ def generate_banner(theme=None):
                            font=font_dev, fill=dark_color)
     dark_glow = dark_glow.filter(ImageFilter.GaussianBlur(radius=10))
     img = Image.alpha_composite(img, dark_glow)
+    if theme is not None:
+        # keep traces out of the wordmark: soft dark plate over the whole text box
+        plate = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        dev_w = font_dev.getbbox("Dev")[2]
+        ImageDraw.Draw(plate).rounded_rectangle(
+            [text_x - 24, block_top_y - 16, dev_x + dev_w + 24,
+             block_top_y + combined_h + 16], radius=30, fill=BG_COLOR + (245,))
+        img = Image.alpha_composite(img, plate.filter(ImageFilter.GaussianBlur(12)))
 
     # White glow behind "Smarter"
     glow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -674,7 +682,7 @@ def generate_icon(theme=None):
 # ===================================================================
 
 XMAS_RED = (255, 64, 80)
-XMAS_GREEN = (46, 204, 113)
+XMAS_GREEN = (70, 255, 140)
 XMAS_WHITE = (232, 238, 247)
 XMAS_GOLD = (255, 214, 120)
 
@@ -700,7 +708,7 @@ def _lerp(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def _snow_pile(width, pile_h, seed, base_frac=0.45, ss=4):
+def _snow_pile(width, pile_h, seed, base_frac=0.45, ss=4, left_dip=0.0):
     """RGBA snow mound spanning `width` x `pile_h`, drawn supersampled.
 
     The surface is a sum of a few sines (a soft drift, not a perfect arc),
@@ -715,7 +723,8 @@ def _snow_pile(width, pile_h, seed, base_frac=0.45, ss=4):
         h = (base_frac
              + 0.22 * math.sin(u * math.tau * 1.0 + ph[0])
              + 0.10 * math.sin(u * math.tau * 2.3 + ph[1])
-             + 0.05 * math.sin(u * math.tau * 4.1 + ph[2]))
+             + 0.05 * math.sin(u * math.tau * 4.1 + ph[2])
+             - left_dip * max(0.0, 1 - u * 1.6) ** 1.5)
         top.append(H * (1 - max(0.08, min(1.0, h))))
     mask = Image.new("L", (W, H), 0)
     ImageDraw.Draw(mask).polygon(top_pts := [(x, y) for x, y in enumerate(top)]
@@ -775,10 +784,10 @@ def theme_icon_finish(traces, brain_layer, theme):
     """Render + save the Christmas icon. Same traces/motion; snow pile + flakes."""
     total = traces.total_frames
     S = ICON_SIZE
-    pile, heights = _snow_pile(S, 76, CHRISTMAS_SEED, base_frac=0.52)
+    pile, heights = _snow_pile(S, 76, CHRISTMAS_SEED, base_frac=0.52, left_dip=0.22)
     pile_y = S - 76
     rng = random.Random(CHRISTMAS_SEED + 1)
-    flakes = _make_flakes(rng, 16, S, S, (1.0, 2.0), [1, 1, 2], (0.55, 0.95))
+    flakes = _make_flakes(rng, 8, S, S, (1.8, 2.6), [1, 1, 2], (0.6, 0.95))
     sparkles = [(rng.randint(30, S - 30), rng.random()) for _ in range(7)]
 
     frames = []
@@ -842,10 +851,16 @@ def _santa_hat(size):
     return im.resize((size, int(size * 0.9)), Image.Resampling.LANCZOS)
 
 
-def theme_banner_hat(img, bx, by, bw, bh):
-    hat = _santa_hat(int(bw * 0.9)).rotate(-14, expand=True,
-                                            resample=Image.Resampling.BICUBIC)
-    img.alpha_composite(hat, (bx - int(bw * 0.02), by - int(hat.height * 0.80) + 20))
+def theme_banner_hat(img, bx, by, brain):
+    """Santa hat sized to the logo glyph, brim on its top edge, tilted like it's worn."""
+    l, t, r, _b = brain.split()[3].point(lambda v: 255 if v > 110 else 0).getbbox()
+    gw = r - l
+    hat = _santa_hat(int(gw * 1.0)).rotate(-10, expand=True,
+                                           resample=Image.Resampling.BICUBIC)
+    # brim sits ~85% of the way down the hat image; overlap the glyph top by a few px
+    x = bx + l + gw // 2 - hat.width // 2 + 3
+    y = by + t - int(hat.height * 0.80) + 10
+    img.alpha_composite(hat, (x, y))
     return img
 
 
@@ -892,6 +907,39 @@ def _candy_cane(height, seed):
     return out.resize((w, h), Image.Resampling.LANCZOS)
 
 
+def _snowman(height):
+    """Small snowman (scarf, carrot nose, top hat), drawn 4x."""
+    ss = 4
+    w, h = int(height * 0.7), height
+    W, H = w * ss, h * ss
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = W // 2
+    def ball(cy, r, col=(240, 246, 255, 255), edge=(170, 190, 222, 255)):
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=edge)
+        d.ellipse([cx - r + 3 * ss, cy - r, cx + r - 2 * ss, cy + r - 3 * ss], fill=col)
+    ball(int(H * 0.80), int(W * 0.40))
+    ball(int(H * 0.52), int(W * 0.30))
+    hy = int(H * 0.30)
+    ball(hy, int(W * 0.21))
+    d.rounded_rectangle([cx - W * 0.28, int(H * 0.46), cx + W * 0.28, int(H * 0.52)],
+                        radius=8, fill=(222, 34, 54, 255))
+    d.rectangle([cx + W * 0.12, int(H * 0.50), cx + W * 0.22, int(H * 0.62)],
+                fill=(222, 34, 54, 255))
+    d.polygon([(cx + 1 * ss, hy + 2 * ss), (cx + W * 0.26, hy + 6 * ss), (cx + 1 * ss, hy + 9 * ss)],
+              fill=(255, 140, 40, 255))
+    for ex in (-0.08, 0.08):
+        d.ellipse([cx + W * ex - 2 * ss, hy - 7 * ss, cx + W * ex + 2 * ss, hy - 3 * ss],
+                  fill=(30, 34, 44, 255))
+    d.rectangle([cx - W * 0.26, hy - int(W * 0.17), cx + W * 0.26, hy - int(W * 0.14)],
+                fill=(36, 40, 52, 255))
+    d.rectangle([cx - W * 0.16, hy - int(W * 0.42), cx + W * 0.16, hy - int(W * 0.14)],
+                fill=(36, 40, 52, 255))
+    d.rectangle([cx - W * 0.16, hy - int(W * 0.24), cx + W * 0.16, hy - int(W * 0.19)],
+                fill=(222, 34, 54, 255))
+    return im.resize((w, h), Image.Resampling.LANCZOS)
+
+
 def _light_string(W):
     """Wire + bulb positions for a swagged string of lights across the top."""
     anchors = list(range(-20, W + 60, 170))
@@ -901,7 +949,7 @@ def _light_string(W):
         for i in range(0, 41):
             t = i / 40
             x = a + (b - a) * t
-            y = 8 + sag * 4 * t * (1 - t)
+            y = 22 + sag * 4 * t * (1 - t)
             wire.append((x, y))
     # bulbs evenly along the wire by arc length
     acc, step, k = 0.0, 40.0, 0
@@ -965,10 +1013,12 @@ def _banner_static(base_img):
     # candy canes poking out of the drift
     cane = _candy_cane(150, 1)
     base_img.alpha_composite(cane.rotate(8, expand=True, resample=Image.Resampling.BICUBIC),
-                             (W - 150, H - 215))
+                             (W - 235, H - 215))
     cane2 = _candy_cane(96, 2).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     base_img.alpha_composite(cane2.rotate(-14, expand=True, resample=Image.Resampling.BICUBIC),
-                             (W - 255, H - 150))
+                             (W - 360, H - 150))
+    snowman = _snowman(96)
+    base_img.alpha_composite(snowman, (190, H - 84 - 30 - snowman.height + 72))
     # snow drift across the bottom (two layers for depth)
     back, _ = _snow_pile(W, 110, CHRISTMAS_SEED + 5, base_frac=0.42)
     shaded = Image.alpha_composite(back, Image.new("RGBA", back.size, (96, 118, 168, 110)))
@@ -986,8 +1036,7 @@ def _banner_static(base_img):
     # flakes
     cache["flake_sets"] = [
         (_make_flakes(rng, 60, W, H, (1.0, 1.6), [1, 2], (0.35, 0.7)), 2, 0),
-        (_make_flakes(rng, 28, W, H, (1.8, 2.8), [1, 2], (0.5, 0.9)), 2, 0),
-        (_make_flakes(rng, 7, W, H, (5.0, 8.0), [1], (0.28, 0.45)), 2, 1.6),
+        (_make_flakes(rng, 34, W, H, (1.8, 3.0), [1, 2], (0.55, 0.95)), 2, 0),
     ]
     return cache
 
