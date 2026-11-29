@@ -922,8 +922,15 @@ def _snowman(height):
     ball(int(H * 0.52), int(W * 0.30))
     hy = int(H * 0.30)
     ball(hy, int(W * 0.21))
-    d.rounded_rectangle([cx - W * 0.28, int(H * 0.40), cx + W * 0.28, int(H * 0.465)],
-                        radius=8, fill=(222, 34, 54, 255))
+    # scarf: an arc wrapping under the chin, shoulder to shoulder
+    sw = int(H * 0.065)
+    d.arc([cx - W * 0.30, int(H * 0.33), cx + W * 0.30, int(H * 0.50)], 8, 172,
+          fill=(222, 34, 54, 255), width=sw)
+    for ang in (8, 172):
+        ex = cx + W * 0.30 * math.cos(math.radians(ang))
+        ey = int(H * 0.415) + int(H * 0.085) * math.sin(math.radians(ang))
+        d.ellipse([ex - sw / 2, ey - sw / 2, ex + sw / 2, ey + sw / 2],
+                  fill=(222, 34, 54, 255))
     d.rectangle([cx + W * 0.12, int(H * 0.44), cx + W * 0.22, int(H * 0.57)],
                 fill=(222, 34, 54, 255))
     d.polygon([(cx + 1 * ss, hy + 2 * ss), (cx + W * 0.26, hy + 6 * ss), (cx + 1 * ss, hy + 9 * ss)],
