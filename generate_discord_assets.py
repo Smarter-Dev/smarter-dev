@@ -14,7 +14,7 @@ fonts, cyan/dark color palette).
 import math
 import random
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 
 BANNER_SEED = 56
 ICON_SEED = 42
@@ -206,7 +206,7 @@ class BannerHexGrid:
                     t["segments"].pop(j)
                 j -= 1
 
-    def draw(self, img, trace_color=CYAN, brightness_mult=1.0):
+    def draw(self, img, trace_color=CYAN, brightness_mult=1.0, trace_colors=None):
         draw = ImageDraw.Draw(img)
         tr, tg, tb = trace_color[:3]
         br, bg_g, bb = BG_COLOR
@@ -240,7 +240,7 @@ class BannerHexGrid:
         # Each trace becomes [(x, y, alpha), ...] ordered tail to head.
         trace_paths = []  # (max_alpha, [(x, y, a), ...])
 
-        for t in self.traces:
+        for t_idx, t in enumerate(self.traces):
             points = []
             for seg in t["segments"]:
                 d1 = self._get_dot(seg["fromRow"], seg["fromCol"])
@@ -275,13 +275,13 @@ class BannerHexGrid:
 
             if len(points) >= 2:
                 max_a = max(p[2] for p in points)
-                trace_paths.append((max_a, points))
+                trace_paths.append((max_a, points, t_idx))
 
         # Collect ALL gradient sub-segments across all traces,
         # then sort globally by alpha so dim pieces always draw before bright.
         all_subseg = []  # (alpha, sx1, sy1, sx2, sy2)
         num_subs = 8
-        for _max_a, points in trace_paths:
+        for _max_a, points, t_idx in trace_paths:
             for i in range(1, len(points)):
                 x1, y1, a1 = points[i - 1]
                 x2, y2, a2 = points[i]
@@ -293,11 +293,13 @@ class BannerHexGrid:
                     sx2 = x1 + (x2 - x1) * t1
                     sy2 = y1 + (y2 - y1) * t1
                     sa = a1 + (a2 - a1) * (t0 + t1) / 2
-                    all_subseg.append((sa, sx1, sy1, sx2, sy2))
+                    all_subseg.append((sa, sx1, sy1, sx2, sy2, t_idx))
 
         all_subseg.sort(key=lambda s: s[0])
 
-        for sa, sx1, sy1, sx2, sy2 in all_subseg:
+        for sa, sx1, sy1, sx2, sy2, t_idx in all_subseg:
+            if trace_colors is not None:
+                tr, tg, tb = trace_colors[t_idx % len(trace_colors)][:3]
             vis_a = min(1.0, sa * 3)
             seg_color = (
                 int(br + (tr - br) * vis_a),
@@ -414,7 +416,8 @@ class IconTraceSystem:
                 return (x, y)
         return route[-1]
 
-    def draw_frame(self, img, frame_num, trace_color=CYAN):
+    def draw_frame(self, img, frame_num, trace_color=CYAN, trace_colors=None,
+                   trace_alpha=0.5):
         """Draw traces for a single frame."""
         draw = ImageDraw.Draw(img)
         br, bg_g, bb = BG_COLOR
@@ -431,6 +434,8 @@ class IconTraceSystem:
         trace_order.sort(reverse=True)  # most progressed (fading) first
 
         for _progress, i in trace_order:
+            if trace_colors is not None:
+                tr, tg, tb = trace_colors[i % len(trace_colors)][:3]
             raw_frame = (frame_num + self.offsets[i]) % self.total_frames
             head_dist = raw_frame * ICON_SPEED - ICON_TRAIL_PX
 
@@ -443,7 +448,7 @@ class IconTraceSystem:
                 pt = self._point_at_distance(i, d)
 
                 if pt is not None and prev_pt is not None:
-                    alpha = (1.0 - s / num_segs) * 0.5
+                    alpha = (1.0 - s / num_segs) * trace_alpha
                     color = (
                         int(br + (tr - br) * alpha),
                         int(bg_g + (tg - bg_g) * alpha),
@@ -471,8 +476,8 @@ def load_font(path, size):
 # Banner generation
 # ===================================================================
 
-def generate_banner():
-    """Generate the 960x540 Discord banner PNG."""
+def generate_banner(theme=None):
+    """Generate the 960x540 Discord banner PNG (optionally themed)."""
     random.seed(BANNER_SEED)
     W, H = 960, 540
     print("Generating banner (960x540)...")
@@ -486,7 +491,12 @@ def generate_banner():
     dt = 33  # ~30fps timestep in ms
     for frame in range(300):
         grid.update(frame * dt)
-    grid.draw(img, trace_color=CYAN, brightness_mult=1.0)
+    if theme is None:
+        grid.draw(img, trace_color=CYAN, brightness_mult=1.0)
+    else:
+        grid.draw(img, trace_color=theme["grid_tint"],
+                  brightness_mult=theme["trace_brightness"],
+                  trace_colors=theme["trace_colors"])
 
     # 3. Load brain logo — smaller, 65% opacity
     brain = Image.open(BRAIN_GLOW_PATH).convert("RGBA")
@@ -502,6 +512,8 @@ def generate_banner():
     brain_x = 80
     brain_y = (H - brain_h) // 2
     img.paste(brain, (brain_x, brain_y), brain)
+    if theme is not None:
+        img = theme_banner_hat(img, brain_x, brain_y, brain)
 
     # 4. Render text
     text_x = brain_x + brain_w + 30
@@ -559,6 +571,14 @@ def generate_banner():
                            font=font_dev, fill=dark_color)
     dark_glow = dark_glow.filter(ImageFilter.GaussianBlur(radius=10))
     img = Image.alpha_composite(img, dark_glow)
+    if theme is not None:
+        # keep traces out of the wordmark: soft dark plate over the whole text box
+        plate = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        dev_w = font_dev.getbbox("Dev")[2]
+        ImageDraw.Draw(plate).rounded_rectangle(
+            [text_x - 24, block_top_y - 16, dev_x + dev_w + 24,
+             block_top_y + combined_h + 16], radius=30, fill=BG_COLOR + (245,))
+        img = Image.alpha_composite(img, plate.filter(ImageFilter.GaussianBlur(12)))
 
     # White glow behind "Smarter"
     glow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -577,11 +597,14 @@ def generate_banner():
                    font=font_smarter, fill=WHITE + (255,))
 
     # Draw "Dev" — cyan at 75% opacity
-    dev_color = PRIMARY_CYAN + (int(255 * 0.75),)
+    dev_color = (PRIMARY_CYAN if theme is None else theme["dev"]) + (int(255 * 0.75),)
     dev_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dev_draw = ImageDraw.Draw(dev_layer)
     dev_draw.text((dev_x, dev_y), "Dev", font=font_dev, fill=dev_color)
     img = Image.alpha_composite(img, dev_layer)
+
+    if theme is not None:
+        return theme_banner_finish(img)
 
     # 5. Save
     img = img.convert("RGB")
@@ -594,8 +617,8 @@ def generate_banner():
 # Icon GIF generation
 # ===================================================================
 
-def generate_icon():
-    """Generate the 256x256 animated Discord icon GIF."""
+def generate_icon(theme=None):
+    """Generate the 256x256 animated Discord icon GIF (optionally themed)."""
     random.seed(ICON_SEED)
     print("Generating icon GIF (256x256)...")
 
@@ -607,7 +630,7 @@ def generate_icon():
 
     # Load brain logo (with glow) — 85% of icon size, 80% opacity
     brain = Image.open(BRAIN_GLOW_PATH).convert("RGBA")
-    brain_size = int(ICON_SIZE * 0.85)
+    brain_size = int(ICON_SIZE * (0.85 if theme is None else theme["icon_brain_scale"]))
     brain = brain.resize((brain_size, brain_size), Image.Resampling.LANCZOS)
     # Apply 80% opacity
     r, g, b, a = brain.split()
@@ -616,7 +639,12 @@ def generate_icon():
     brain_layer = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
     bx = (ICON_SIZE - brain_size) // 2
     by = (ICON_SIZE - brain_size) // 2
+    if theme is not None:
+        by += theme["icon_brain_dy"]
     brain_layer.paste(brain, (bx, by), brain)
+
+    if theme is not None:
+        return theme_icon_finish(traces, brain_layer, theme)
 
     # Render frames
     frames = []
@@ -647,12 +675,453 @@ def generate_icon():
 
 
 # ===================================================================
+# Christmas theme (python generate_discord_assets.py --theme christmas)
+# Red / green / white in place of the electric blue, plus snow.
+# Decorations use their own seeded RNG so the base generator's random
+# stream (and therefore the default outputs) is untouched.
+# ===================================================================
+
+XMAS_RED = (255, 64, 80)
+XMAS_GREEN = (70, 255, 140)
+XMAS_WHITE = (232, 238, 247)
+XMAS_GOLD = (255, 214, 120)
+
+CHRISTMAS = {
+    "trace_colors": [XMAS_RED, XMAS_GREEN, XMAS_WHITE],
+    "grid_tint": XMAS_GREEN,
+    "trace_brightness": 1.7,
+    "dev": PRIMARY_CYAN,
+    "icon_brain_scale": 0.76,
+    "icon_brain_dy": -16,
+    "icon_trace_alpha": 0.85,
+}
+
+CHRISTMAS_ICON_OUTPUT = RESOURCE_DIR / "discord-icon-christmas.gif"
+CHRISTMAS_BANNER_OUTPUT = RESOURCE_DIR / "discord-banner-christmas.png"
+CHRISTMAS_BANNER_GIF_OUTPUT = RESOURCE_DIR / "discord-banner-christmas.gif"
+CHRISTMAS_SEED = 1225
+BANNER_GIF_FRAMES = 60
+BANNER_GIF_FPS = 12
+
+
+def _lerp(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _snow_pile(width, pile_h, seed, base_frac=0.45, ss=4, left_dip=0.0):
+    """RGBA snow mound spanning `width` x `pile_h`, drawn supersampled.
+
+    The surface is a sum of a few sines (a soft drift, not a perfect arc),
+    shaded from near-white at the crest to a cool blue-grey at the bottom.
+    """
+    rng = random.Random(seed)
+    W, H = width * ss, pile_h * ss
+    ph = [rng.random() * math.tau for _ in range(3)]
+    top = []
+    for x in range(W + 1):
+        u = x / W
+        h = (base_frac
+             + 0.22 * math.sin(u * math.tau * 1.0 + ph[0])
+             + 0.10 * math.sin(u * math.tau * 2.3 + ph[1])
+             + 0.05 * math.sin(u * math.tau * 4.1 + ph[2])
+             - left_dip * max(0.0, 1 - u * 1.6) ** 1.5)
+        top.append(H * (1 - max(0.08, min(1.0, h))))
+    mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(mask).polygon(top_pts := [(x, y) for x, y in enumerate(top)]
+                                 + [(W, H), (0, H)], fill=255)
+    grad = Image.linear_gradient("L").resize((W, H), Image.Resampling.BILINEAR)
+    # gradient is black->white downwards; ease so the crest stays bright
+    grad = grad.point(lambda v: int(255 * (v / 255) ** 1.4))
+    light = Image.new("RGB", (W, H), (248, 251, 255))
+    dark = Image.new("RGB", (W, H), (150, 172, 208))
+    body = Image.composite(dark, light, grad)
+    # thin cool rim-shadow just under the crest gives the mound some volume
+    shade = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(shade).polygon([(x, y + 7 * ss) for x, y in top_pts[:W + 1]]
+                                  + [(W, H), (0, H)], fill=60)
+    body = Image.composite(Image.new("RGB", (W, H), (176, 196, 226)), body, shade)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.paste(body, (0, 0), mask)
+    layer = layer.resize((width, pile_h), Image.Resampling.LANCZOS)
+    heights = [top[int(x * ss)] / ss for x in range(width)]
+    return layer, heights
+
+
+def _sparkle(draw, x, y, r, color):
+    draw.line([(x - r, y), (x + r, y)], fill=color, width=1)
+    draw.line([(x, y - r), (x, y + r)], fill=color, width=1)
+    draw.point((x, y), fill=(255, 255, 255, 255))
+
+
+def _make_flakes(rng, n, w, h, size_range, speed_cycles, alpha_range):
+    flakes = []
+    for _ in range(n):
+        flakes.append({
+            "x": rng.uniform(0, w), "y": rng.uniform(0, h),
+            "r": rng.uniform(*size_range),
+            "n": rng.choice(speed_cycles),         # whole wraps per loop
+            "amp": rng.uniform(3, 14),
+            "m": rng.choice([1, 1, 2]),            # whole sways per loop
+            "ph": rng.random(),
+            "a": rng.uniform(*alpha_range),
+        })
+    return flakes
+
+
+def _draw_flakes(layer_draw, flakes, f, total, w, h, scale=1):
+    for fl in flakes:
+        t = f / total
+        y = (fl["y"] + fl["n"] * h * t) % h
+        x = fl["x"] + fl["amp"] * math.sin(math.tau * (fl["m"] * t + fl["ph"]))
+        r = fl["r"] * scale
+        c = (240, 246, 255, int(255 * fl["a"]))
+        for dx in (-w, 0, w):                       # wrap so edges stay seamless
+            layer_draw.ellipse([(x + dx) * scale - r, y * scale - r,
+                                (x + dx) * scale + r, y * scale + r], fill=c)
+
+
+def theme_icon_finish(traces, brain_layer, theme):
+    """Render + save the Christmas icon. Same traces/motion; snow pile + flakes."""
+    total = traces.total_frames
+    S = ICON_SIZE
+    pile, heights = _snow_pile(S, 76, CHRISTMAS_SEED, base_frac=0.52, left_dip=0.22)
+    pile_y = S - 76
+    rng = random.Random(CHRISTMAS_SEED + 1)
+    flakes = _make_flakes(rng, 8, S, S, (1.8, 2.6), [1, 1, 2], (0.6, 0.95))
+    sparkles = [(rng.randint(30, S - 30), rng.random()) for _ in range(7)]
+
+    frames = []
+    for f in range(total):
+        frame = Image.new("RGBA", (S, S), BG_COLOR + (255,))
+        traces.draw_frame(frame, f, trace_colors=theme["trace_colors"],
+                          trace_alpha=theme["icon_trace_alpha"])
+        flake_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        _draw_flakes(ImageDraw.Draw(flake_layer), flakes, f, total, S, S)
+        frame = Image.alpha_composite(frame, flake_layer)
+        frame = Image.alpha_composite(frame, brain_layer)
+        frame.alpha_composite(pile, (0, pile_y))
+        sp = ImageDraw.Draw(frame)
+        for sx, sph in sparkles:               # twinkle on the crest, loops cleanly
+            k = math.sin(math.pi * ((f / total) * 2 + sph)) ** 2
+            if k > 0.5:
+                sy = pile_y + int(heights[sx]) + 4
+                _sparkle(sp, sx, sy, 2 if k < 0.85 else 3, (255, 255, 255, 255))
+        frames.append(frame.convert("RGB"))
+    quant = [fr.quantize(colors=96, method=Image.Quantize.MEDIANCUT) for fr in frames]
+    quant[0].save(CHRISTMAS_ICON_OUTPUT, save_all=True, append_images=quant[1:],
+                  duration=int(1000 / ICON_FPS), loop=0, optimize=True)
+    print(f"  Saved icon: {CHRISTMAS_ICON_OUTPUT} "
+          f"({CHRISTMAS_ICON_OUTPUT.stat().st_size / 1024:.1f} KB, {total} frames)")
+    return frames
+
+
+def _santa_hat(size):
+    """RGBA santa hat (drawn 4x, returned at `size` wide, tip drooping right)."""
+    ss = 4
+    W, H = size * ss, int(size * 0.9) * ss
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    brim_h = int(H * 0.2)
+    base_y = H - brim_h // 2
+    # cone: left base -> peak -> drooping tip (quadratic beziers)
+    def bez(p0, p1, p2, n=40):
+        return [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+                 (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1])
+                for t in [i / n for i in range(n + 1)]]
+    l, r = (W * 0.08, base_y), (W * 0.92, base_y)
+    tip = (W * 0.97, H * 0.36)
+    pts = bez(l, (W * 0.12, H * 0.02), (W * 0.62, H * 0.04)) \
+        + bez((W * 0.62, H * 0.04), (W * 0.93, H * 0.08), tip)[1:] \
+        + bez(tip, (W * 0.80, H * 0.5), r)[1:]
+    d.polygon(pts, fill=(214, 32, 52, 255))
+    # shading: darker lower-left fold
+    shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(shade).polygon(
+        bez(l, (W * 0.18, H * 0.4), (W * 0.45, H * 0.28)) + [(W * 0.5, base_y)],
+        fill=(150, 14, 34, 160))
+    shade = Image.composite(shade, Image.new("RGBA", (W, H), (0, 0, 0, 0)),
+                            im.split()[3])
+    im = Image.alpha_composite(im, shade)
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, base_y - brim_h // 2, W, base_y + brim_h // 2],
+                        radius=brim_h // 2, fill=(246, 249, 255, 255))
+    pr = int(W * 0.085)
+    d.ellipse([tip[0] - pr, tip[1] - pr, tip[0] + pr, tip[1] + pr],
+              fill=(250, 252, 255, 255))
+    return im.resize((size, int(size * 0.9)), Image.Resampling.LANCZOS)
+
+
+def theme_banner_hat(img, bx, by, brain):
+    """Santa hat sized to the logo glyph, brim on its top edge, tilted like it's worn."""
+    l, t, r, _b = brain.split()[3].point(lambda v: 255 if v > 110 else 0).getbbox()
+    gw = r - l
+    hat = _santa_hat(int(gw * 1.0)).rotate(-10, expand=True,
+                                           resample=Image.Resampling.BICUBIC)
+    # brim sits ~85% of the way down the hat image; overlap the glyph top by a few px
+    x = bx + l + gw // 2 - hat.width // 2 + 3
+    y = by + t - int(hat.height * 0.80) + 10
+    img.alpha_composite(hat, (x, y))
+    return img
+
+
+def _candy_cane(height, seed):
+    """RGBA candy cane (vertical, hook at top curving left), drawn 4x."""
+    ss = 4
+    w, h = int(height * 0.62), height
+    W, H = w * ss, h * ss
+    thick = int(height * 0.13) * ss
+    rad = int(height * 0.22) * ss
+    cx, top = W - thick, thick // 2
+    path = [(cx, H)]
+    path += [(cx, top + rad)]
+    for i in range(0, 181, 4):                      # hook: semicircle over the top
+        a = math.radians(i)
+        path.append((cx - rad + rad * math.cos(a), top + rad - rad * math.sin(a)))
+    mask = Image.new("L", (W, H), 0)
+    md = ImageDraw.Draw(mask)
+    md.line(path, fill=255, width=thick, joint="curve")
+    for x, y in (path[0], path[-1]):
+        md.ellipse([x - thick // 2, y - thick // 2, x + thick // 2, y + thick // 2],
+                   fill=255)
+    stripes = Image.new("RGBA", (W, H), (248, 250, 255, 255))
+    sd = ImageDraw.Draw(stripes)
+    # walk the path, laying a diagonal red band every `pitch` px of arc length
+    pitch, acc, prev = thick * 1.25, 0.0, path[0]
+    dense = []
+    for a, b in zip(path, path[1:]):
+        n = max(1, int(math.dist(a, b) / 2))
+        dense += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n)
+                  for i in range(n)]
+    for k in range(1, len(dense)):
+        acc += math.dist(dense[k], dense[k - 1])
+        if acc >= pitch:
+            acc = 0.0
+            x, y = dense[k]
+            tx, ty = dense[k][0] - dense[k - 1][0], dense[k][1] - dense[k - 1][1]
+            ang = math.atan2(ty, tx) + math.radians(55)
+            ex, ey = math.cos(ang) * thick, math.sin(ang) * thick
+            sd.line([(x - ex, y - ey), (x + ex, y + ey)],
+                    fill=(222, 34, 54, 255), width=int(pitch * 0.5))
+    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    out.paste(stripes, (0, 0), mask)
+    return out.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def _snowman(height):
+    """Small snowman (scarf, carrot nose, top hat), drawn 4x."""
+    ss = 4
+    w, h = int(height * 0.7), height
+    W, H = w * ss, h * ss
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = W // 2
+    def ball(cy, r, col=(240, 246, 255, 255), edge=(170, 190, 222, 255)):
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=edge)
+        d.ellipse([cx - r + 3 * ss, cy - r, cx + r - 2 * ss, cy + r - 3 * ss], fill=col)
+    ball(int(H * 0.80), int(W * 0.40))
+    ball(int(H * 0.52), int(W * 0.30))
+    hy = int(H * 0.30)
+    ball(hy, int(W * 0.21))
+    # scarf: a band along the head's lower outline between the two notch points
+    # where the head and body circles cross, clipped to the snowman's silhouette
+    r_h, r_b = int(W * 0.21), int(W * 0.30)
+    by_c = int(H * 0.52)
+    dd = by_c - hy
+    a = (dd * dd + r_h * r_h - r_b * r_b) / (2 * dd)
+    half = math.sqrt(r_h * r_h - a * a)
+    th0 = math.degrees(math.atan2(a, half))          # notch angle on the head circle
+    arc_pts = [(cx + r_h * math.cos(math.radians(t)), hy + r_h * math.sin(math.radians(t)))
+               for t in [th0 + (180 - 2 * th0) * k / 60 for k in range(61)]]
+    sw = int(H * 0.075)
+    red = (222, 34, 54, 255)
+    scarf = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(scarf)
+    sd.line(arc_pts, fill=red, width=sw, joint="curve")
+    tx = cx + int(W * 0.06)
+    sd.rectangle([tx, hy + int(r_h * 0.85), tx + int(W * 0.11), int(H * 0.60)], fill=red)
+    sil = Image.new("L", (W, H), 0)
+    sl = ImageDraw.Draw(sil)
+    sl.ellipse([cx - r_h, hy - r_h, cx + r_h, hy + r_h], fill=255)
+    sl.ellipse([cx - r_b, by_c - r_b, cx + r_b, by_c + r_b], fill=255)
+    im.paste(scarf, (0, 0), ImageChops.multiply(scarf.split()[3], sil))
+    d = ImageDraw.Draw(im)
+    d.polygon([(cx + 1 * ss, hy + 2 * ss), (cx + W * 0.26, hy + 6 * ss), (cx + 1 * ss, hy + 9 * ss)],
+              fill=(255, 140, 40, 255))
+    for ex in (-0.08, 0.08):
+        d.ellipse([cx + W * ex - 2 * ss, hy - 7 * ss, cx + W * ex + 2 * ss, hy - 3 * ss],
+                  fill=(30, 34, 44, 255))
+    d.rectangle([cx - W * 0.26, hy - int(W * 0.17), cx + W * 0.26, hy - int(W * 0.14)],
+                fill=(36, 40, 52, 255))
+    d.rectangle([cx - W * 0.16, hy - int(W * 0.42), cx + W * 0.16, hy - int(W * 0.14)],
+                fill=(36, 40, 52, 255))
+    d.rectangle([cx - W * 0.16, hy - int(W * 0.24), cx + W * 0.16, hy - int(W * 0.19)],
+                fill=(222, 34, 54, 255))
+    return im.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def _light_string(W):
+    """Wire + bulb positions for a swagged string of lights across the top."""
+    anchors = list(range(-20, W + 60, 170))
+    wire, bulbs = [], []
+    for a, b in zip(anchors, anchors[1:]):
+        sag = 34
+        for i in range(0, 41):
+            t = i / 40
+            x = a + (b - a) * t
+            y = 22 + sag * 4 * t * (1 - t)
+            wire.append((x, y))
+    # bulbs evenly along the wire by arc length
+    acc, step, k = 0.0, 40.0, 0
+    for p, q in zip(wire, wire[1:]):
+        acc += math.dist(p, q)
+        if acc >= step:
+            acc = 0.0
+            bulbs.append((q[0], q[1], k))
+            k += 1
+    return wire, bulbs
+
+
+BULB_COLORS = [XMAS_RED, XMAS_GREEN, XMAS_WHITE, XMAS_GOLD]
+
+
+def _banner_overlay(f, total, banner_w, banner_h, static):
+    """Animated top layer for frame f: flakes + bulbs. `static` holds cached art."""
+    W, H = banner_w, banner_h
+    t = f / total
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # bulb glows
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    bulbs = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(bulbs)
+    for x, y, k in static["bulbs"]:
+        col = BULB_COLORS[k % len(BULB_COLORS)]
+        lit = 0.62 + 0.38 * math.sin(math.pi * (t * 2 + k * 0.25)) ** 2
+        by = y + 12
+        gd.ellipse([x - 20, by - 20, x + 20, by + 20],
+                   fill=col + (int(120 * lit),))
+        bd.ellipse([x - 5, by - 8, x + 5, by + 8],
+                   fill=_lerp((30, 30, 36), col, lit) + (255,))
+        bd.ellipse([x - 2, by - 5, x, by - 2], fill=(255, 255, 255, int(200 * lit)))
+    glow = glow.filter(ImageFilter.GaussianBlur(9))
+    layer = Image.alpha_composite(layer, glow)
+    layer = Image.alpha_composite(layer, bulbs)
+    # flakes: far (small), mid, near (large, soft)
+    for fl_set, scale, blur in static["flake_sets"]:
+        fl_layer = Image.new("RGBA", (W * 2, H * 2), (0, 0, 0, 0))
+        _draw_flakes(ImageDraw.Draw(fl_layer), fl_set, f, total, W, H, scale=2)
+        fl_layer = fl_layer.resize((W, H), Image.Resampling.LANCZOS)
+        if blur:
+            fl_layer = fl_layer.filter(ImageFilter.GaussianBlur(blur))
+        layer = Image.alpha_composite(layer, fl_layer)
+    return layer
+
+
+def _banner_static(base_img):
+    """Static decoration (wire, drift, cane) drawn onto `base_img`; returns cache."""
+    W, H = base_img.size
+    rng = random.Random(CHRISTMAS_SEED + 2)
+    cache = {}
+    # string of lights wire
+    wire, bulbs = _light_string(W)
+    wd = ImageDraw.Draw(base_img)
+    wd.line(wire, fill=(54, 64, 58, 255), width=2)
+    for x, y, _k in bulbs:
+        wd.rectangle([x - 3, y, x + 3, y + 6], fill=(60, 66, 72, 255))
+    cache["bulbs"] = bulbs
+    # candy canes poking out of the drift
+    cane = _candy_cane(150, 1)
+    base_img.alpha_composite(cane.rotate(8, expand=True, resample=Image.Resampling.BICUBIC),
+                             (W - 235, H - 215))
+    cane2 = _candy_cane(96, 2).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    base_img.alpha_composite(cane2.rotate(-14, expand=True, resample=Image.Resampling.BICUBIC),
+                             (W - 360, H - 150))
+    snowman = _snowman(96)
+    base_img.alpha_composite(snowman, (190, H - 84 - 30 - snowman.height + 72))
+    # snow drift across the bottom (two layers for depth)
+    back, _ = _snow_pile(W, 110, CHRISTMAS_SEED + 5, base_frac=0.42)
+    shaded = Image.alpha_composite(back, Image.new("RGBA", back.size, (96, 118, 168, 110)))
+    back = Image.composite(shaded, back, back.split()[3].point(lambda v: 255 if v else 0))
+    back.putalpha(back.split()[3])
+    base_img.alpha_composite(back, (0, H - 118))
+    front, heights = _snow_pile(W, 84, CHRISTMAS_SEED + 9, base_frac=0.40)
+    base_img.alpha_composite(front, (0, H - 84))
+    # a few sparkles on the crest
+    sd = ImageDraw.Draw(base_img)
+    for _ in range(14):
+        x = rng.randint(20, W - 20)
+        _sparkle(sd, x, H - 84 + int(heights[x]) + 5, rng.choice([2, 3]),
+                 (255, 255, 255, 255))
+    # flakes
+    cache["flake_sets"] = [
+        (_make_flakes(rng, 60, W, H, (1.0, 1.6), [1, 2], (0.35, 0.7)), 2, 0),
+        (_make_flakes(rng, 34, W, H, (1.8, 3.0), [1, 2], (0.55, 0.95)), 2, 0),
+    ]
+    return cache
+
+
+def theme_banner_finish(img):
+    """Add lights/drift/canes/snow to the themed banner; save PNG + looping GIF."""
+    W, H = img.size
+    static = _banner_static(img)
+    base = img.copy()
+    total = BANNER_GIF_FRAMES
+    poster = Image.alpha_composite(base, _banner_overlay(18, total, W, H, static))
+    poster.convert("RGB").save(CHRISTMAS_BANNER_OUTPUT, "PNG", optimize=True)
+    print(f"  Saved banner: {CHRISTMAS_BANNER_OUTPUT} "
+          f"({CHRISTMAS_BANNER_OUTPUT.stat().st_size / 1024:.1f} KB)")
+
+    frames = [Image.alpha_composite(base, _banner_overlay(f, total, W, H, static))
+              .convert("RGB") for f in range(total)]
+    # one shared palette keeps the file small and the colours steady frame to frame
+    sheet = Image.new("RGB", (W, H * 3))
+    for i, fi in enumerate((0, total // 3, 2 * total // 3)):
+        sheet.paste(frames[fi], (0, i * H))
+    # small, rare accent colours (carrot nose, bulbs) would be merged away by a
+    # population-weighted palette, so give them a swatch strip with real weight
+    strip = Image.new("RGB", (W, 60))
+    sw_d = ImageDraw.Draw(strip)
+    accents = [(255, 140, 40), (222, 34, 54), (255, 64, 80), XMAS_GREEN, XMAS_GOLD,
+               XMAS_WHITE, (36, 40, 52), (176, 196, 226)]
+    for k, c in enumerate(accents):
+        sw_d.rectangle([k * W // len(accents), 0, (k + 1) * W // len(accents), 60], fill=c)
+    full = Image.new("RGB", (W, H * 3 + 60))
+    full.paste(sheet, (0, 0))
+    full.paste(strip, (0, H * 3))
+    pal = full.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+    quant = [fr.quantize(palette=pal, dither=Image.Dither.NONE) for fr in frames]
+    quant[0].save(CHRISTMAS_BANNER_GIF_OUTPUT, save_all=True, append_images=quant[1:],
+                  duration=int(1000 / BANNER_GIF_FPS), loop=0, optimize=True)
+    print(f"  Saved banner GIF: {CHRISTMAS_BANNER_GIF_OUTPUT} "
+          f"({CHRISTMAS_BANNER_GIF_OUTPUT.stat().st_size / 1024 / 1024:.2f} MB)")
+    return img
+
+
+def generate_christmas():
+    generate_icon(CHRISTMAS)
+    print()
+    generate_banner(CHRISTMAS)
+    print("\nDone! Christmas assets written under resources/.")
+
+
+# ===================================================================
 # Main
 # ===================================================================
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="Smarter Dev Discord asset generator")
+    ap.add_argument("--theme", choices=["default", "christmas"], default="default",
+                    help="default rewrites the standard assets; christmas writes "
+                         "the *-christmas files and leaves the standard ones alone")
+    args = ap.parse_args()
+
     print("=== Discord Asset Generator ===\n")
     RESOURCE_DIR.mkdir(parents=True, exist_ok=True)
+
+    if args.theme == "christmas":
+        generate_christmas()
+        return
 
     generate_banner()
     print()
