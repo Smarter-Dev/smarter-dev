@@ -42,6 +42,9 @@ from weakref import WeakValueDictionary
 
 import hikari
 
+from smarter_dev.bot.utils.channel_mentions import MESSAGE_LIMIT
+from smarter_dev.bot.utils.channel_mentions import with_channel_mentions
+
 logger = logging.getLogger(__name__)
 
 # How long the bot trusts what it last read about a guild's jam. An admin's
@@ -364,9 +367,14 @@ async def post_due_messages(api: JamApi, rest: Any) -> int:
 async def _post_message(api: JamApi, rest: Any, message: dict[str, Any]) -> bool:
     message_id = str(message["id"])
     role_id = message.get("role_id")
-    content = message["content"]
-    if role_id:
-        content = f"<@&{role_id}>\n{content}"
+    ping = f"<@&{role_id}>\n" if role_id else ""
+    # "#jam-chat" as the administrator typed it becomes a link to the channel.
+    content = ping + await with_channel_mentions(
+        message["content"],
+        rest,
+        message.get("guild_id"),
+        limit=MESSAGE_LIMIT - len(ping),
+    )
     try:
         with _count_retries() as retries:
             await rest.create_message(
