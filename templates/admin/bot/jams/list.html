@@ -53,6 +53,57 @@
             </div>
         </div>
 
+        <div class="sk-panel" id="bot-permissions">
+            <div class="sk-panel-head">Bot permissions</div>
+            <div class="sk-panel-body">
+                {% if permissions is none %}
+                <p class="sk-text-muted">Checks that the bot has every Discord permission the jam uses: in the server, in the two jam channels and in the showcase forum. It only reads from Discord and changes nothing.</p>
+                {% elif permissions.error %}
+                <div class="sk-flash sk-flash-error">The permissions could not be checked. {{ permissions.error }}</div>
+                {% else %}
+                {% if permissions.ok %}
+                <p><span class="sk-pill sk-pill-published">OK</span> The bot has every permission the jam uses.</p>
+                {% else %}
+                <p><span class="sk-pill sk-pill-draft">Missing</span> {{ permissions.missing }} permission{{ "" if permissions.missing == 1 else "s" }} missing. Each one says what to change in Discord. Then check again.</p>
+                {% endif %}
+                {% if permissions.administrator %}
+                <p class="sk-text-muted">The bot is the server owner or has Administrator, so it has every permission in every channel.</p>
+                {% endif %}
+                <table class="sk-admin-table">
+                    <thead>
+                        <tr>
+                            <th>Where</th>
+                            <th>Permission</th>
+                            <th></th>
+                            <th>Used for</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for group in permissions.groups %}
+                        {% if group.note %}
+                        <tr>
+                            <th>{{ group.label }}</th>
+                            <td colspan="3" class="sk-text-muted">{{ group.note }}</td>
+                        </tr>
+                        {% endif %}
+                        {% for line in group.lines %}
+                        <tr>
+                            <th>{{ group.label }}</th>
+                            <td>{{ line.permission }}</td>
+                            <td>{% if line.ok %}<span class="sk-pill sk-pill-published">OK</span>{% else %}<span class="sk-pill sk-pill-draft">Missing</span>{% endif %}</td>
+                            <td>{{ line.why }}.{% if line.fix %}<br><strong>{{ line.fix }}</strong>{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                        {% endfor %}
+                    </tbody>
+                </table>
+                {% endif %}
+                <div style="margin-top:1rem;">
+                    <a href="/admin/bot/guilds/{{ guild.id }}/jams?check=permissions#bot-permissions" class="sk-btn-outline sk-btn-small">{{ "Check permissions" if permissions is none else "Check again" }}</a>
+                </div>
+            </div>
+        </div>
+
         {% if forums %}
         <div class="sk-panel">
             <div class="sk-panel-head">Showcase forum</div>
