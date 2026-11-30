@@ -218,6 +218,17 @@ class DiscordAdminClient(DiscordBotClient):
         """The bot's own user id."""
         return (await self._request("GET", "/users/@me")).json()["id"]
 
+    async def get_member_role_ids(self, guild_id: str, user_id: str) -> list[str]:
+        """The ids of the roles a member has, without @everyone."""
+        member = (
+            await self._request("GET", f"/guilds/{guild_id}/members/{user_id}")
+        ).json()
+        return [str(role_id) for role_id in member.get("roles") or []]
+
+    async def get_guild_channel_objects(self, guild_id: str) -> list[dict]:
+        """A guild's channels as Discord's own objects, overwrites included."""
+        return list((await self._request("GET", f"/guilds/{guild_id}/channels")).json())
+
     async def create_guild_channel(
         self, guild_id: str, payload: dict, *, reason: str
     ) -> DiscordChannel:

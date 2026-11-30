@@ -50,6 +50,8 @@ from smarter_dev.web.jams.discord_setup import CHANNEL_NAMES
 from smarter_dev.web.jams.discord_setup import DISCORD_ERRORS
 from smarter_dev.web.jams.discord_setup import ROLE_NAME
 from smarter_dev.web.jams.discord_setup import JamSetupReport
+from smarter_dev.web.jams.permission_check import PermissionReport
+from smarter_dev.web.jams.permission_check import run_permission_check
 from smarter_dev.web.models import JAM_CHANNEL_COLUMNS
 from smarter_dev.web.models import JAM_MESSAGE_CHANNEL_KEYS
 from smarter_dev.web.models import JAM_MESSAGE_LAUNCH
@@ -264,15 +266,26 @@ class JamsAdminController(Controller):
 
     @get("/guilds/{guild_id:str}/jams", guards=_ADMIN)
     async def jams_list(
-        self, request: Request, db_session: AsyncSession, guild_id: str
+        self,
+        request: Request,
+        db_session: AsyncSession,
+        guild_id: str,
+        check: str | None = None,
     ) -> Response:
-        """List a guild's jams."""
+        """List a guild's jams.
+
+        ``?check=permissions`` also reads the bot's permissions from Discord
+        and shows them; the page makes no such reads otherwise.
+        """
         guild, error = await fetch_guild_or_error(request, db_session, guild_id)
         if error is not None:
             return error
         jams = await store.list_jams(db_session, guild_id)
         setup = await _setup_or_blank(db_session, guild_id)
         now = datetime.now(UTC)
+        permissions = None
+        if check == "permissions":
+            permissions = await bot_permission_report(setup)
         return await render(
             request,
             db_session,
@@ -286,6 +299,7 @@ class JamsAdminController(Controller):
             launch_states={jam.id: launch.launch_state(jam, now) for jam in jams},
             forums=await list_forums(guild_id),
             default_forum_name=CHANNEL_NAMES["showcase"],
+            permissions=permissions,
             flash_messages=get_flash_messages(request),
         )
 
@@ -815,6 +829,15 @@ async def list_forums(guild_id: str) -> list[DiscordChannel]:
     except DISCORD_ERRORS:
         return []
     return [channel for channel in channels if channel.type == _FORUM]
+
+
+async def bot_permission_report(setup: JamDiscordSetup) -> PermissionReport:
+    """Whether the bot has what the jam features use. Reads only; never raises."""
+    try:
+        client = get_admin_discord_client()
+    except DISCORD_ERRORS:
+        return PermissionReport(error="The Discord bot token is not configured.")
+    return await run_permission_check(client, setup)
 
 
 async def _setup_or_blank(db_session: AsyncSession, guild_id: str) -> JamDiscordSetup:

@@ -128,23 +128,58 @@ Setup reuses a piece that already exists instead of making a second one:
 - a showcase tag of the same name is reused, so a jam whose tags already exist
   launches without making any.
 
-The bot needs these permissions:
+### Bot permissions
 
-- Manage Channels and Manage Roles, for setup and for giving the role;
-- Manage Permissions and Create Posts in the showcase forum, to open it for
-  new posts at a launch (see "The showcase forum between jams");
-- Create Private Threads, for team threads;
-- Manage Threads, to put the jam's tags on members' showcase posts (the tags
-  are moderator-only), to remove a team thread that could not be finished,
-  and to lock a team thread once its last member has left or submissions
-  have closed;
-- Read Message History in the showcase forum, to find posts it missed and to
-  count reactions;
-- Mention @everyone, @here and All Roles, to ping the `Jammer` role, which
-  members cannot mention themselves.
+The bot needs these permissions. A bot with Administrator has all of them.
+
+| Where | Permission | Used for |
+|---|---|---|
+| Server | Manage Channels | Setup makes the category and the jam channels. |
+| Server | Manage Roles | Setup makes the `Jammer` role, and `/jam subscribe` gives it. |
+| `#jam-news` | View Channel | Jam messages are posted here. |
+| `#jam-news` | Send Messages | Jam messages are posted here. |
+| `#jam-news` | Mention @everyone, @here and All Roles | A jam message pings the `Jammer` role, which members cannot mention. |
+| `#jam-chat` | View Channel | Jam messages and team threads. |
+| `#jam-chat` | Send Messages | Jam messages are posted here. |
+| `#jam-chat` | Mention @everyone, @here and All Roles | A jam message pings the `Jammer` role. |
+| `#jam-chat` | Create Private Threads | `/jam team` makes a private thread for each team. |
+| `#jam-chat` | Send Messages in Threads | The bot adds members to a team thread and posts notices in it. |
+| `#jam-chat` | Manage Threads | The bot locks a team thread when submissions close or its last member leaves, and removes one that could not be finished. |
+| Showcase forum | View Channel | The bot reads the entries. |
+| Showcase forum | Manage Channels | The launch adds the jam's two tags to the forum. |
+| Showcase forum | Manage Threads | The bot puts the jam's tags on each entry (the tags are moderator-only). |
+| Showcase forum | Read Message History | The bot finds entries it missed and counts reactions. |
+| Showcase forum | Manage Permissions | The launch opens the forum for new posts (see "The showcase forum between jams"). |
+| Showcase forum | Create Posts | The same step: Discord lets the bot change only a permission it has itself. |
+
+The bot's own role must also be above the `Jammer` role in the server's role
+list, or Discord refuses to give the role. This holds for a bot with
+Administrator too.
 
 Without Manage Threads, entries go untagged. Without the mention permission,
 jam news posts but pings nobody. Neither shows an error in Discord.
+
+**Checking them.** "Bot permissions" on the Code Jams list page has a "Check
+permissions" button. It reads the server's roles and channels from Discord
+and shows each row of the table as OK or Missing, and each Missing row says
+what to change in Discord. The check changes nothing in Discord, and the page
+makes it only when the button is pressed.
+
+- The bot's permissions are worked out as Discord does: the `@everyone`
+  role's and the bot's roles' permissions, then in each channel the
+  `@everyone` overwrite, the overwrites of the bot's roles, and the overwrite
+  for the bot itself. A category's settings do not count for a channel in it.
+- A channel that does not exist yet is checked against the bot's server
+  permissions, and the page says so. Check again after setup.
+- "Create Posts" in the showcase forum is also Missing when the bot has it
+  only through the forum's own settings and the forum does not give the bot
+  "Manage Permissions" by name. Allowing both for the bot's role on the forum
+  fixes it.
+- If Discord cannot be read, the section shows the reason and the rest of the
+  page works as usual.
+
+The table is `NEEDS` in `smarter_dev/web/jams/permission_check.py`; a test
+keeps the two the same.
 
 One jam is open at a time, and the next jam reuses the same channels and role.
 
