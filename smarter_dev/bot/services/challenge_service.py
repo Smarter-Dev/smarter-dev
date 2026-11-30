@@ -21,6 +21,7 @@ from smarter_dev.bot.services.base import BaseService
 from smarter_dev.bot.services.cache_manager import CacheManager
 from smarter_dev.bot.services.exceptions import ServiceError
 from smarter_dev.bot.services.models import ServiceHealth
+from smarter_dev.bot.utils.channel_mentions import bot_channel_mentions
 from smarter_dev.shared.guild_event_log import bot_message_event
 
 logger = logging.getLogger(__name__)
@@ -316,6 +317,7 @@ class ChallengeService(BaseService):
         Returns:
             True if message was sent successfully, False otherwise
         """
+        message = await bot_channel_mentions(message, self._bot, guild_id)
         for attempt in range(max_retries + 1):
             try:
                 await self._send_challenge_message(channel_id, message, challenge_id)

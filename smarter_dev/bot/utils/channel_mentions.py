@@ -114,3 +114,49 @@ async def with_channel_mentions(
             exc_info=True,
         )
         return text
+
+
+def cached_channel_names(bot: Any, guild_id: int | str) -> list[tuple[str, int]]:
+    """The guild's mentionable channels as the bot's gateway cache knows them.
+
+    Empty when the bot keeps no cache or has not seen the guild.
+    """
+    cache = getattr(bot, "cache", None)
+    if cache is None:
+        return []
+    view = cache.get_guild_channels_view_for_guild(int(guild_id))
+    return [
+        (channel.name, int(channel.id))
+        for channel in view.values()
+        if channel.name and int(channel.type) != _CATEGORY
+    ]
+
+
+async def bot_channel_mentions(
+    text: str,
+    bot: Any,
+    guild_id: int | str | None,
+    *,
+    limit: int | None = MESSAGE_LIMIT,
+) -> str:
+    """``text`` ready for the bot to post in the guild.
+
+    For senders that hold the running bot. The channel names come from the
+    bot's cache, so a chat reply costs no request; Discord is asked only when
+    the cache has nothing for the guild. Never raises: on any failure the text
+    is returned as written.
+    """
+    if not guild_id or not isinstance(text, str) or not _NAME.search(text):
+        return text
+    try:
+        channels = cached_channel_names(bot, guild_id)
+        if not channels:
+            channels = await fetch_channel_names(bot.rest, guild_id)
+        return link_channel_mentions(text, channels, limit=limit)
+    except Exception:  # noqa: BLE001 - the message is posted either way
+        logger.warning(
+            "channel names of guild %s could not be read; posting as written",
+            guild_id,
+            exc_info=True,
+        )
+        return text

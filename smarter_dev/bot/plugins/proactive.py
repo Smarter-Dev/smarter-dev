@@ -114,6 +114,7 @@ from smarter_dev.bot.proactive.windows import PASSIVE_SECONDS
 from smarter_dev.bot.proactive.windows import QUIET_SECONDS
 from smarter_dev.bot.services.exceptions import APIError
 from smarter_dev.bot.services.proactive_settings_service import ProactiveSettingsService
+from smarter_dev.bot.utils.channel_mentions import bot_channel_mentions
 from smarter_dev.shared.exception_logging import log_exception
 from smarter_dev.shared.proactive_channel_wake import CHANNEL_ENABLED_MAX_AGE
 from smarter_dev.shared.proactive_channel_wake import CHANNEL_ENABLED_STREAM
@@ -297,6 +298,7 @@ async def dispatch_response(
         kwargs = {}
         if index == 0 and reply_target is not None:
             kwargs["reply"] = reply_target
+        part = await bot_channel_mentions(part, bot, guild_id)
         try:
             await bot.rest.create_message(channel_id, part, **kwargs)
         except Exception:  # noqa: BLE001 — one failed part must not kill the wake

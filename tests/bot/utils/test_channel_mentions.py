@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from smarter_dev.bot.utils.channel_mentions import bot_channel_mentions
 from smarter_dev.bot.utils.channel_mentions import fetch_channel_names
 from smarter_dev.bot.utils.channel_mentions import link_channel_mentions
 from smarter_dev.bot.utils.channel_mentions import with_channel_mentions
@@ -127,3 +128,54 @@ async def test_discord_is_not_asked_without_a_name_or_a_guild(text, guild):
 
     assert await with_channel_mentions(text, rest, guild) == text
     rest.fetch_guild_channels.assert_not_awaited()
+
+
+def _bot(cached=(), fetched=(), error=None) -> Mock:
+    bot = Mock()
+    bot.cache.get_guild_channels_view_for_guild.return_value = {
+        channel.id: channel for channel in cached
+    }
+    bot.rest = _rest(fetched, error)
+    return bot
+
+
+async def test_the_bot_links_from_its_cache_without_asking_discord():
+    bot = _bot(cached=[_channel(1, "help", 4), _channel(12, "help")])
+
+    assert await bot_channel_mentions("Ask in #help", bot, "5") == "Ask in <#12>"
+    bot.cache.get_guild_channels_view_for_guild.assert_called_once_with(5)
+    bot.rest.fetch_guild_channels.assert_not_awaited()
+
+
+async def test_the_bot_asks_discord_when_its_cache_is_empty():
+    bot = _bot(fetched=[_channel(12, "help")])
+
+    assert await bot_channel_mentions("Ask in #help", bot, 5) == "Ask in <#12>"
+
+
+async def test_a_bot_without_a_cache_asks_discord():
+    bot = SimpleNamespace(rest=_rest([_channel(12, "help")]))
+
+    assert await bot_channel_mentions("Ask in #help", bot, 5) == "Ask in <#12>"
+
+
+async def test_the_bot_posts_as_written_when_channels_cannot_be_read():
+    bot = _bot(error=RuntimeError("down"))
+    bot.cache.get_guild_channels_view_for_guild.side_effect = RuntimeError("cache")
+
+    assert await bot_channel_mentions("Ask in #help", bot, 5) == "Ask in #help"
+
+
+async def test_the_bot_keeps_a_message_that_mentions_would_make_too_long():
+    bot = _bot(cached=[_channel(123456789012345678, "help")])
+    text = "#help " * 300
+
+    assert await bot_channel_mentions(text, bot, 5) == text
+
+
+@pytest.mark.parametrize(("text", "guild"), [("No name", 5), ("In #help", None)])
+async def test_the_bot_reads_no_channels_without_a_name_or_a_guild(text, guild):
+    bot = _bot(cached=[_channel(12, "help")])
+
+    assert await bot_channel_mentions(text, bot, guild) == text
+    bot.cache.get_guild_channels_view_for_guild.assert_not_called()

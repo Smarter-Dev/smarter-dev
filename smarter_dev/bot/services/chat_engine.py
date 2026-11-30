@@ -100,6 +100,7 @@ from smarter_dev.bot.services.usage_reporter import report_usage
 from smarter_dev.bot.services.user_message_limit import DIRECTED_SCORE_THRESHOLD
 from smarter_dev.bot.services.user_message_limit import format_usage_warning_notice
 from smarter_dev.bot.services.user_message_limit import record_directed_messages
+from smarter_dev.bot.utils.channel_mentions import bot_channel_mentions
 from smarter_dev.bot.utils.messages import fetch_channel_info
 from smarter_dev.bot.utils.stop_detection import is_stop_request
 from smarter_dev.bot.utils.stop_detection import set_channel_cooldown
@@ -1586,6 +1587,8 @@ class ChannelEngine:
         attachments: list[hikari.Bytes],
     ) -> bool:
         """Send one message of a (possibly split) reply."""
+        # The model names a channel as people read it: "#help".
+        content = await bot_channel_mentions(content, self.bot, self.guild_id)
         base_kwargs: dict[str, Any] = {"content": content}
         if reply_to is not None:
             base_kwargs["reply"] = reply_to
