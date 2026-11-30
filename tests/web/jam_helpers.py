@@ -71,6 +71,8 @@ class FakeDiscord:
         self.channels: list[DiscordChannel] = []
         self.roles: list[DiscordRole] = []
         self.tags: dict[str, list[dict]] = {}
+        # Channel id -> its permission overwrites, as Discord's objects.
+        self.overwrites: dict[str, list[dict]] = {}
         self.calls: list[tuple] = []
         # Method name -> error to raise instead of answering.
         self.fail: dict[str, DiscordAdminError] = {}
@@ -158,3 +160,19 @@ class FakeDiscord:
             tag if "id" in tag else {**tag, "id": self._id()} for tag in tags
         ]
         return [dict(tag) for tag in self.tags[channel_id]]
+
+    async def get_channel_overwrites(self, channel_id: str) -> list[dict]:
+        self._check("get_channel_overwrites")
+        return [dict(overwrite) for overwrite in self.overwrites.get(channel_id, [])]
+
+    async def set_channel_overwrite(
+        self, channel_id: str, overwrite: dict, *, reason: str
+    ) -> None:
+        self._check("set_channel_overwrite")
+        self.calls.append(("set_channel_overwrite", channel_id, overwrite, reason))
+        kept = [
+            other
+            for other in self.overwrites.get(channel_id, [])
+            if other["id"] != overwrite["id"]
+        ]
+        self.overwrites[channel_id] = [*kept, dict(overwrite)]

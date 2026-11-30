@@ -324,10 +324,10 @@ async def test_one_jam_that_fails_does_not_stop_the_next(db_session, discord):
     second = await _seed(db_session, guild_id=_OTHER_GUILD)
     real = launch.run_jam_setup
 
-    async def broken_for_the_first(client, setup, jam=None):
+    async def broken_for_the_first(client, setup, jam=None, **options):
         if jam.id == first.id:
             raise RuntimeError("boom")
-        return await real(client, setup, jam)
+        return await real(client, setup, jam, **options)
 
     with patch.object(launch, "run_jam_setup", broken_for_the_first):
         outcomes = await launch.launch_due_jams(db_session, START)
@@ -856,3 +856,102 @@ async def test_a_jam_still_in_its_voting_is_read_by_the_poll(db_session, discord
     [outcome] = await launch.launch_due_jams(db_session, NOW)
 
     assert outcome.ok and outcome.jam_id == jam.id
+
+
+# -- the showcase forum opens at the launch ------------------------------------
+
+_SEND = 1 << 11
+_CLOSED = {"id": GUILD, "type": 0, "allow": "0", "deny": str(_SEND)}
+_OPEN = {"id": GUILD, "type": 0, "allow": "0", "deny": "0"}
+
+
+async def _closed_forum(db_session, discord) -> str:
+    """Make the shared pieces, then close the showcase forum as an admin would."""
+    assert (await launch.set_up_shared(db_session, GUILD)).ok
+    setup = await store.get_or_create_setup(db_session, GUILD)
+    forum_id = setup.showcase_channel_id
+    await db_session.commit()
+    discord.overwrites[forum_id] = [dict(_CLOSED)]
+    return forum_id
+
+
+async def test_the_launch_opens_the_showcase_forum(db_session, discord):
+    forum_id = await _closed_forum(db_session, discord)
+    jam = await _seed(db_session, message="We are open!")
+
+    [outcome] = await launch.launch_due_jams(db_session, START)
+
+    assert outcome.ok
+    assert discord.overwrites[forum_id] == [_OPEN]
+    assert _when((await _fresh(db_session, jam)).launched_at) == START
+
+
+async def test_a_forum_that_cannot_be_opened_holds_the_launch_and_is_retried(
+    db_session, discord
+):
+    forum_id = await _closed_forum(db_session, discord)
+    jam = await _seed(db_session, message="We are open!")
+    discord.fail["set_channel_overwrite"] = discord_error(403)
+
+    [outcome] = await launch.launch_due_jams(db_session, START)
+
+    assert "Manage Permissions" in outcome.error
+    jam = await _fresh(db_session, jam)
+    assert jam.launched_at is None and jam.launch_error == outcome.error
+    assert discord.overwrites[forum_id] == [_CLOSED]
+    assert await store.claim_due_messages(db_session, START + _MINUTE) == []
+
+    del discord.fail["set_channel_overwrite"]
+    [outcome] = await launch.launch_due_jams(db_session, START + _MINUTE)
+
+    assert outcome.ok
+    assert discord.overwrites[forum_id] == [_OPEN]
+    assert len(await store.claim_due_messages(db_session, START + _MINUTE)) == 1
+
+
+async def test_finish_setup_before_the_start_leaves_the_forum_closed(
+    db_session, discord
+):
+    forum_id = await _closed_forum(db_session, discord)
+    jam = await _seed(db_session)
+
+    report = await launch.set_up_jam(db_session, jam, START - timedelta(days=2))
+
+    assert report.ok
+    assert discord.overwrites[forum_id] == [_CLOSED]
+
+
+async def test_finish_setup_on_a_launched_jam_opens_a_forum_closed_again(
+    db_session, discord
+):
+    forum_id = await _closed_forum(db_session, discord)
+    jam = await _seed(db_session)
+    await launch.launch_due_jams(db_session, START)
+    discord.overwrites[forum_id] = [dict(_CLOSED)]
+
+    report = await launch.set_up_jam(db_session, jam, START + timedelta(days=1))
+
+    assert report.ok
+    assert discord.overwrites[forum_id] == [_OPEN]
+
+
+async def test_setup_after_submissions_close_leaves_the_forum_closed(
+    db_session, discord
+):
+    forum_id = await _closed_forum(db_session, discord)
+    jam = await _seed(db_session, voting_ends_at=_END + timedelta(days=7))
+
+    report = await launch.set_up_jam(db_session, jam, _END + timedelta(seconds=1))
+
+    assert report.ok
+    assert _when((await _fresh(db_session, jam)).launched_at) is not None
+    assert discord.overwrites[forum_id] == [_CLOSED]
+
+
+async def test_the_forum_opens_up_to_the_moment_submissions_close(db_session, discord):
+    forum_id = await _closed_forum(db_session, discord)
+    jam = await _seed(db_session)
+
+    assert (await launch.set_up_jam(db_session, jam, _END)).ok
+
+    assert discord.overwrites[forum_id] == [_OPEN]

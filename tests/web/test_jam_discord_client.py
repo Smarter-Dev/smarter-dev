@@ -153,3 +153,39 @@ async def test_a_refused_write_raises_with_the_status(status):
         await client.create_guild_role("9", "Jammer", reason=_REASON)
 
     assert raised.value.status_code == status
+
+
+@pytest.mark.parametrize(
+    "body", [{"id": "3"}, {"id": "3", "permission_overwrites": None}]
+)
+async def test_a_channel_without_overwrites_has_an_empty_list(body):
+    client, _ = _client(lambda request: httpx.Response(200, json=body))
+
+    assert await client.get_channel_overwrites("3") == []
+
+
+async def test_get_channel_overwrites_returns_discords_objects():
+    overwrites = [{"id": "9", "type": 0, "allow": "0", "deny": "2048"}]
+    client, seen = _client(
+        lambda request: httpx.Response(
+            200, json={"id": "3", "permission_overwrites": overwrites}
+        )
+    )
+
+    assert await client.get_channel_overwrites("3") == overwrites
+    assert seen[0].method == "GET"
+    assert seen[0].url.path.endswith("/channels/3")
+
+
+async def test_set_channel_overwrite_replaces_that_one_overwrite():
+    client, seen = _client(lambda request: httpx.Response(204))
+
+    await client.set_channel_overwrite(
+        "3", {"id": "9", "type": 0, "allow": 64, "deny": "0"}, reason=_REASON
+    )
+
+    (request,) = seen
+    assert request.method == "PUT"
+    assert request.url.path.endswith("/channels/3/permissions/9")
+    assert json.loads(request.content) == {"type": 0, "allow": "64", "deny": "0"}
+    assert request.headers["X-Audit-Log-Reason"] == _REASON
