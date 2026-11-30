@@ -53,6 +53,7 @@ _CREATE_PRIVATE_THREADS = 1 << 36
 _ROLE_OVERWRITE, _MEMBER_OVERWRITE = 0, 1
 
 _AUDIT_REASON = "Code jam setup from the admin panel"
+_OPEN_REASON = "A code jam is taking entries"
 
 # What a Discord call can raise: a refusal from Discord, or no answer at all
 # (the client lets network failures through as httpx errors).
@@ -75,6 +76,10 @@ class JamDiscordClient(Protocol):
     async def set_forum_tags(
         self, channel_id: str, tags: list[dict], *, reason: str
     ) -> list[dict]: ...
+    async def get_channel_overwrites(self, channel_id: str) -> list[dict]: ...
+    async def set_channel_overwrite(
+        self, channel_id: str, overwrite: dict, *, reason: str
+    ) -> None: ...
 
 
 @dataclass
@@ -120,11 +125,17 @@ def _why(exc: Exception, permission: str) -> str:
 
 
 async def run_jam_setup(
-    client: JamDiscordClient, setup: JamDiscordSetup, jam: Jam | None = None
+    client: JamDiscordClient,
+    setup: JamDiscordSetup,
+    jam: Jam | None = None,
+    *,
+    open_showcase: bool = False,
 ) -> JamSetupReport:
     """Create the missing shared pieces, then ``jam``'s showcase tags.
 
     Ids are recorded on ``setup`` and ``jam`` as each piece is made.
+    ``open_showcase`` is for a jam that is taking entries: once everything
+    else is in place, members are let back in to post in the showcase forum.
     """
     report = JamSetupReport()
     try:
@@ -143,6 +154,8 @@ async def run_jam_setup(
             await _ensure_channel(client, setup, key, channels, report)
     if jam is not None:
         await _ensure_tags(client, setup, jam, report)
+    if open_showcase and report.ok:
+        await _open_showcase(client, setup, report)
     return report
 
 
@@ -403,3 +416,50 @@ async def _ensure_tags(
             continue
         setattr(jam, column, tag["id"])
         report.created.append(labels[column])
+
+
+async def _open_showcase(
+    client: JamDiscordClient, setup: JamDiscordSetup, report: JamSetupReport
+) -> None:
+    """Let members start posts in the showcase forum again.
+
+    Between jams an administrator closes the forum by denying @everyone
+    "Create Posts", which in a forum is Send Messages. Only that one deny is
+    taken away. It becomes neutral, not allowed, so the server's roles decide
+    as they do in any channel. Replies (Send Messages in Threads), every
+    other permission and every other overwrite stay as they are. A forum
+    that is not closed is left alone. The @everyone role's id is the guild's
+    id.
+    """
+    forum_id = setup.showcase_channel_id
+    if not forum_id:
+        return
+    label = "Opening the showcase forum for new posts"
+    try:
+        overwrites = await client.get_channel_overwrites(forum_id)
+    except DISCORD_ERRORS as exc:
+        report.errors.append(f"{label}: {_why(exc, 'View Channels')}")
+        return
+    everyone = next(
+        (o for o in overwrites if str(o.get("id")) == str(setup.guild_id)), None
+    )
+    if everyone is None:
+        return
+    deny = int(everyone.get("deny") or 0)
+    if not deny & _SEND_MESSAGES:
+        return
+    opened = {
+        "id": str(setup.guild_id),
+        "type": _ROLE_OVERWRITE,
+        "allow": str(int(everyone.get("allow") or 0)),
+        "deny": str(deny & ~_SEND_MESSAGES),
+    }
+    try:
+        await client.set_channel_overwrite(forum_id, opened, reason=_OPEN_REASON)
+    except DISCORD_ERRORS as exc:
+        # Discord lets a bot change only a permission it holds in the
+        # channel, so the bot must be able to create posts there itself.
+        needs = "Manage Permissions and Create Posts"
+        report.errors.append(f"{label}: {_why(exc, needs)} in that forum")
+        return
+    report.created.append("the showcase forum (opened for new posts)")

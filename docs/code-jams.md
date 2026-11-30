@@ -131,6 +131,8 @@ Setup reuses a piece that already exists instead of making a second one:
 The bot needs these permissions:
 
 - Manage Channels and Manage Roles, for setup and for giving the role;
+- Manage Permissions and Create Posts in the showcase forum, to open it for
+  new posts at a launch (see "The showcase forum between jams");
 - Create Private Threads, for team threads;
 - Manage Threads, to put the jam's tags on members' showcase posts (the tags
   are moderator-only), to remove a team thread that could not be finished,
@@ -145,6 +147,33 @@ Without Manage Threads, entries go untagged. Without the mention permission,
 jam news posts but pings nobody. Neither shows an error in Discord.
 
 One jam is open at a time, and the next jam reuses the same channels and role.
+
+### The showcase forum between jams
+
+To stop new showcase posts while no jam is running, deny `@everyone` "Create
+Posts" on the showcase forum. Leave "Send Messages in Threads and Posts"
+alone, so members can still reply to the entries that are there.
+
+The launch opens the forum again. As its last step, once the tags exist, it
+takes that one deny off `@everyone` in the showcase forum. The permission
+becomes neutral, not allowed, so the server's roles decide as they do in any
+channel. Nothing else changes: replies, the other permissions of `@everyone`
+and every other role's or member's settings stay as they are. A forum that is
+not closed is left alone.
+
+It is a launch step like the others. If Discord refuses, the reason is kept
+on the jam's page, the launch message is held, and the launch is tried again
+a minute later. "Finish setup" opens the forum too, but only while the jam is
+taking entries: from its start until submissions close.
+
+For this the bot needs Manage Permissions in the showcase forum. Discord also
+lets a bot change only a permission the bot itself has in that channel, and
+the deny on `@everyone` takes "Create Posts" from the bot as well. So give
+the bot's own role (or the bot member) "Create Posts" and "Manage
+Permissions" on the showcase forum. A bot with Administrator needs neither.
+
+The forum is not closed again when submissions close; an administrator does
+that by hand.
 
 Deploys: the web app and the bot do not restart at the same moment. A bot
 that cannot reach the launch step (an older web app, an error, a timeout)

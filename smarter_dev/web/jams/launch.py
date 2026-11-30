@@ -87,6 +87,11 @@ def has_started(jam: Jam, now: datetime) -> bool:
     return now >= store.as_utc(jam.starts_at)
 
 
+def is_taking_entries(jam: Jam, now: datetime) -> bool:
+    """Whether members can enter the jam now: started, and not yet closed."""
+    return has_started(jam, now) and now <= store.as_utc(jam.submissions_close_at)
+
+
 def launch_state(jam: Jam, now: datetime | None = None) -> str:
     """Where the jam is with its launch, as one of the names above."""
     now = now or datetime.now(UTC)
@@ -209,7 +214,9 @@ async def set_up_jam(
             return report
         setup = await store.get_or_create_setup(session, jam.guild_id)
         try:
-            report = await run_jam_setup(client, setup, jam)
+            report = await run_jam_setup(
+                client, setup, jam, open_showcase=is_taking_entries(jam, now)
+            )
             # In the same transaction as ``launched_at``: the message is
             # released once, by whichever run launched the jam.
             if _record_try(jam, report, now):

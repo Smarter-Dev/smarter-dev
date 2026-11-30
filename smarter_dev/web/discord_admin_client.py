@@ -287,6 +287,31 @@ class DiscordAdminClient(DiscordBotClient):
         )
         return list(response.json().get("available_tags") or [])
 
+    async def get_channel_overwrites(self, channel_id: str) -> list[dict]:
+        """A channel's permission overwrites, as Discord's overwrite objects."""
+        channel = (await self._request("GET", f"/channels/{channel_id}")).json()
+        return list(channel.get("permission_overwrites") or [])
+
+    async def set_channel_overwrite(
+        self, channel_id: str, overwrite: dict, *, reason: str
+    ) -> None:
+        """Replace one permission overwrite of a channel.
+
+        ``overwrite`` is Discord's overwrite object: ``id``, ``type``,
+        ``allow`` and ``deny``. Needs the Manage Permissions permission in the
+        channel, and the bot can only change a permission it holds there.
+        """
+        await self._request(
+            "PUT",
+            f"/channels/{channel_id}/permissions/{overwrite['id']}",
+            json={
+                "type": overwrite["type"],
+                "allow": str(overwrite["allow"]),
+                "deny": str(overwrite["deny"]),
+            },
+            headers={"X-Audit-Log-Reason": reason},
+        )
+
     async def get_channel_guild_id(self, channel_id: str) -> str | None:
         """The guild a channel or thread belongs to, as the bot sees it.
 
