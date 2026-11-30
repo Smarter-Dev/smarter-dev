@@ -86,6 +86,13 @@ tags are made, never before. Empty means no message.
   with its state. If Discord refuses the post it shows as failed there, with
   the reason and the same "Send now" as any message.
 
+A channel named in the text as `#jam-chat` is posted as a link to that
+channel. This goes for the launch message and for every scheduled message.
+The name must be the channel's whole name. A name that no channel has, or that
+two channels share, stays as typed, and so does anything inside backticks. A
+link is longer than the name, so a message close to Discord's 2000 characters
+is posted as typed instead.
+
 It is stored as a jam message with `kind` `launch` (not a column on the jam),
 so it is claimed, posted exactly once, retried and reported by the same code
 as scheduled messages. Each jam can have one.

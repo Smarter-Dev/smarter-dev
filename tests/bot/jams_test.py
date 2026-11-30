@@ -376,6 +376,73 @@ async def test_a_failed_post_is_reported_with_a_plain_reason(error, reason):
     assert not any(path.endswith("mark-sent") for path, _ in api.posts)
 
 
+def channel(id: int, name: str, type: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(id=id, name=name, type=type)
+
+
+async def test_a_channel_named_in_a_message_is_posted_as_a_mention():
+    api = FakeApi(
+        due=[due_message(content="Talk in #jam-chat, post in #jam-showcase.")]
+    )
+    rest = make_rest()
+    rest.fetch_guild_channels = AsyncMock(
+        return_value=[channel(12, "jam-chat"), channel(14, "jam-showcase", 15)]
+    )
+
+    assert await jams.post_due_messages(jams.JamApi(api), rest) == 1
+
+    rest.fetch_guild_channels.assert_awaited_once_with(GUILD)
+    assert rest.create_message.await_args.args == (
+        11,
+        "Talk in <#12>, post in <#14>.",
+    )
+
+
+async def test_the_role_ping_stays_first_when_channels_are_mentioned():
+    api = FakeApi(due=[due_message(content="Open! See #jam-chat", role_id="20")])
+    rest = make_rest()
+    rest.fetch_guild_channels = AsyncMock(return_value=[channel(12, "jam-chat")])
+
+    await jams.post_due_messages(jams.JamApi(api), rest)
+
+    assert rest.create_message.await_args.args[1] == "<@&20>\nOpen! See <#12>"
+    assert rest.create_message.await_args.kwargs["role_mentions"] == [20]
+
+
+async def test_a_message_is_posted_as_written_if_the_channels_cannot_be_read():
+    api = FakeApi(due=[due_message(content="Talk in #jam-chat")])
+    rest = make_rest()
+    rest.fetch_guild_channels = AsyncMock(side_effect=RuntimeError("discord is down"))
+
+    assert await jams.post_due_messages(jams.JamApi(api), rest) == 1
+
+    assert rest.create_message.await_args.args[1] == "Talk in #jam-chat"
+    assert ("/jam-messages/m1/mark-sent", None) in api.posts
+
+
+async def test_a_message_too_long_with_mentions_is_posted_as_written():
+    content = "#jam-chat " * 190
+    api = FakeApi(due=[due_message(content=content, role_id="20")])
+    rest = make_rest()
+    rest.fetch_guild_channels = AsyncMock(
+        return_value=[channel(1574835245059145862, "jam-chat")]
+    )
+
+    assert await jams.post_due_messages(jams.JamApi(api), rest) == 1
+
+    assert rest.create_message.await_args.args[1] == f"<@&20>\n{content}"
+
+
+async def test_a_message_without_a_channel_name_reads_no_channels():
+    api = FakeApi(due=[due_message()])
+    rest = make_rest()
+    rest.fetch_guild_channels = AsyncMock(return_value=[])
+
+    await jams.post_due_messages(jams.JamApi(api), rest)
+
+    rest.fetch_guild_channels.assert_not_awaited()
+
+
 async def test_one_failure_does_not_stop_the_next_message():
     api = FakeApi(due=[due_message(id="m1"), due_message(id="m2")])
     rest = make_rest()
