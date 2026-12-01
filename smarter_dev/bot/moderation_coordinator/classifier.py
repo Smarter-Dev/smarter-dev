@@ -67,6 +67,7 @@ from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import ANSWERED
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
 from smarter_dev.bot.moderation_coordinator.model import BUDGET
+from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import ERROR
 from smarter_dev.bot.moderation_coordinator.model import EVENT_PROMOTION
 from smarter_dev.bot.moderation_coordinator.model import HAIKU_LABELS
@@ -744,6 +745,20 @@ _QUESTION_TEXT[BAD_FAITH] = (
     "project, server or tool, a misplaced cross-post, or a person asking for "
     "help. Weigh both readings, and when the intent is unclear answer no "
     "with a low confidence."
+)
+
+#: A server rule (#540), not an intent check: asking members to take the
+#: conversation to DMs with the author is not allowed, whatever it is for.
+_QUESTION_TEXT[DM_REQUEST] = (
+    "Does the MESSAGE ask or invite its readers to contact its author "
+    'privately, in DMs or private messages ("DM me if interested", "PM me", '
+    '"message me for details", "my DMs are open", "hit me up in DMs")? Answer '
+    "yes only when the author is asking readers to message them directly. "
+    "Answer no when the MESSAGE tells someone not to DM the author (\"don't DM "
+    'me"), talks about DMs ("I got a scam DM", "DMs are off for this '
+    'server"), points someone to staff or modmail, quotes or explains a '
+    "rule, discusses code or bots that send DMs or use a DM API, or says the "
+    "author already sent someone a DM. When it is unclear, answer no."
 )
 
 _PARTICIPANT_TEXT = (

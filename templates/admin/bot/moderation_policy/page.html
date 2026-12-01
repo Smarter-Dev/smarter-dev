@@ -171,11 +171,13 @@
                     </details>
 
                     <details style="margin-top:0.5rem;">
-                        <summary><strong>Scam check and @everyone settings</strong></summary>
+                        <summary><strong>Scam check, @everyone and DM-request settings</strong></summary>
                         <div style="margin-top:1rem;">{{ number("rules.scam_gate.image_sample", "Images sampled", doc.rules.scam_gate.image_sample, "When a member who is not high risk posts four or more images (no hold), this many are checked, picked at random. 0 checks the text only.") }}</div>
                         <div style="margin-top:1rem; display:flex; flex-direction:column; gap:0.5rem;">
                             {{ check("rules.mass_mention.warn", "@everyone/@here: record a formal warning (off: the message is only removed)", doc.rules.mass_mention.warn) }}
                             {{ check("rules.mass_mention.dm", "@everyone/@here: tell the member by DM", doc.rules.mass_mention.dm) }}
+                            {{ check("rules.dm_request.warn", "DM requests: record a formal warning (off: the message is only removed)", doc.rules.dm_request.warn) }}
+                            {{ check("rules.dm_request.dm", "DM requests: tell the member by DM", doc.rules.dm_request.dm) }}
                         </div>
                     </details>
                 </div>

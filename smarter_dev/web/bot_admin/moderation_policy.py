@@ -98,6 +98,7 @@ RULE_TITLES = {
     mp.EDIT_PING: "Edit-ping",
     mp.BUMP_CHANNEL: "Bump channel",
     mp.MASS_MENTION: "@everyone / @here",
+    mp.DM_REQUEST: "DM requests",
 }
 RULE_HELP = {
     mp.SPAM_ENGINE: "Message rate, channel spread, duplicates, mass mentions, "
@@ -112,6 +113,8 @@ RULE_HELP = {
     mp.BUMP_CHANNEL: "Members' messages in the Disboard bump channel: removed. "
     "These channels are the rule; none listed is no bump channel.",
     mp.MASS_MENTION: "@everyone/@here from a member, outside code: removed.",
+    mp.DM_REQUEST: "A member's message asking others to DM them (the classifier "
+    "decides): removed, and the member is warned.",
 }
 SIGNAL_TITLES = {
     mp.SIGNAL_SCAM_LINK: "Scam link",

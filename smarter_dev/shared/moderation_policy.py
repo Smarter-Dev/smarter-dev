@@ -59,6 +59,7 @@ SCAM_GATE = "scam_gate"
 EDIT_PING = "edit_ping"
 BUMP_CHANNEL = "bump_channel"
 MASS_MENTION = "mass_mention"
+DM_REQUEST = "dm_request"
 RULES = (
     SPAM_ENGINE,
     ATTACHMENT_FILTER,
@@ -67,6 +68,7 @@ RULES = (
     EDIT_PING,
     BUMP_CHANNEL,
     MASS_MENTION,
+    DM_REQUEST,
 )
 
 # Sanctions the coordinator may propose. ``delete`` covers every removal of a
@@ -261,6 +263,17 @@ class MassMentionRule(_Rule):
     dm: bool = True
 
 
+class DmRequestRule(_Rule):
+    """A member's message asking others to take the conversation to DMs with
+    the author is removed. The classifier decides what counts."""
+
+    #: A formal warning on the member's record, once per incident. Off, the
+    #: message is only removed.
+    warn: bool = True
+    #: The warning is sent to the member by DM.
+    dm: bool = True
+
+
 class Rules(_Section):
     spam_engine: SpamEngineRule = Field(default_factory=SpamEngineRule)
     attachment_filter: AttachmentRule = Field(default_factory=AttachmentRule)
@@ -269,6 +282,7 @@ class Rules(_Section):
     edit_ping: EditPingRule = Field(default_factory=EditPingRule)
     bump_channel: BumpChannelRule = Field(default_factory=BumpChannelRule)
     mass_mention: MassMentionRule = Field(default_factory=MassMentionRule)
+    dm_request: DmRequestRule = Field(default_factory=DmRequestRule)
 
 
 class Controls(_Section):

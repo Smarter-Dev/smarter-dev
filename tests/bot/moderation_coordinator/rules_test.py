@@ -11,6 +11,7 @@ from smarter_dev.bot.moderation_coordinator import rules
 from smarter_dev.bot.moderation_coordinator.decide import decide
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import ANSWERED
+from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import Attachment
 from smarter_dev.bot.moderation_coordinator.model import AuthorHistory
@@ -607,3 +608,67 @@ def test_the_lure_check_stays_fast_on_a_long_message():
         for _ in range(5)
     )
     assert best < 0.01
+
+
+# -- asking members to DM the author (#540) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dm me if interested",
+        "my DMs are open",
+        "PM me",
+        "hit me up in dms",
+        "message me for details",
+        "I got a scam DM",  # the gate is wide; the model decides
+        "how do I send a DM with hikari",
+    ],
+)
+def test_the_dm_gate_passes_anything_that_mentions_taking_it_to_dms(text):
+    assert rules.dm_request_gate(say(REGULAR, text, NOW))
+
+
+@pytest.mark.parametrize("text", ["see you at 5 pm", "5pm works", "hello world"])
+def test_the_dm_gate_ignores_other_talk(text):
+    assert not rules.dm_request_gate(say(REGULAR, text, NOW))
+
+
+def test_the_dm_gate_ignores_webhooks_and_bots():
+    from dataclasses import replace as _replace
+
+    post = say(REGULAR, "dm me", NOW)
+    assert rules.dm_request_gate(post)
+    assert not rules.dm_request_gate(_replace(post, is_webhook=True))
+
+
+def test_a_confident_yes_removes_the_post_and_warns():
+    post = say(REGULAR, "Dm me if interested", NOW)
+    hits, lines = rules.DmRequestReview(post).resolve(
+        verdicts(**{DM_REQUEST: (True, 0.95)})
+    )
+    assert lines == []
+    (hit,) = hits
+    assert hit.rule == rules.DM_REQUEST
+    assert hit.sanction == Sanction(gw.WARN)  # nothing stronger
+    assert hit.cleanup == (Cleanup(post.channel_id, post.message_id),)
+    assert hit.notice == rules.NOTICE_DM_REQUEST
+    assert hit.model_justified
+
+
+def test_with_the_warning_off_the_post_is_only_removed():
+    post = say(REGULAR, "Dm me if interested", NOW)
+    (hit,), _ = rules.DmRequestReview(post, warn=False).resolve(
+        verdicts(**{DM_REQUEST: (True, 0.95)})
+    )
+    assert hit.sanction is None and hit.notice is None
+    assert hit.cleanup
+
+
+def test_a_no_does_nothing_and_an_unsure_answer_is_reported():
+    post = say(REGULAR, "I got a scam DM", NOW)
+    review = rules.DmRequestReview(post)
+    assert review.resolve(verdicts(**{DM_REQUEST: (False, 0.95)})) == ([], [])
+    hits, lines = review.resolve(verdicts(**{DM_REQUEST: (True, 0.4)}))
+    assert hits == []
+    assert len(lines) == 1 and "unknown" in lines[0]

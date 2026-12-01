@@ -33,12 +33,15 @@ PROMOTIONAL_SPAM = "promotional_spam"
 #: phishing, impersonation) rather than being a newcomer's good-faith, if
 #: unwelcome, self-promotion. A DM request or recruitment alone is not it.
 BAD_FAITH = "bad_faith"
+#: The message asks readers to take the conversation to DMs with its author
+#: ("DM me if interested"). A server rule, not a scam heuristic (#540).
+DM_REQUEST = "dm_request"
 PARTICIPANT_PREFIX = "participant:"
 
 #: Labels only Claude Haiku answers (``bad_faith`` too: a ban rests on the
 #: validated rater, as every other automated ban does). Jev serves the ring's
 #: validated yes/no questions; when any of these is needed, Haiku answers every label instead.
-HAIKU_LABELS = frozenset({SCAM, ABUSE, BAD_FAITH})
+HAIKU_LABELS = frozenset({SCAM, ABUSE, BAD_FAITH, DM_REQUEST})
 
 
 def participant_label(user_id: str) -> str:
@@ -312,6 +315,7 @@ NOTICE_EDIT_PING = "edit_ping"
 NOTICE_SCAM_REMOVED = "scam_removed"
 NOTICE_SECURE_ACCOUNT = "secure_account"
 NOTICE_MASS_MENTION = "mass_mention"
+NOTICE_DM_REQUEST = "dm_request"
 #: A copy of a post already judged: the post's own decision tells the member
 #: (one DM per incident), so the copy sends nothing.
 NOTICE_COPY = "copy"

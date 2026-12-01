@@ -582,7 +582,7 @@ async def test_a_guild_without_a_policy_gets_no_rules():
         assert loaded.spam is None and loaded.attachments is None
         assert loaded.ring is None
         assert not loaded.scam_gate and not loaded.edit_ping
-        assert not loaded.mass_mention
+        assert not loaded.mass_mention and not loaded.dm_request
         assert loaded.bump_channel_ids == frozenset()
         assert loaded.enforced == frozenset()
         assert loaded.report_channel_id is None

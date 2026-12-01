@@ -789,3 +789,25 @@ def test_the_haiku_prompt_counts_the_summary_question_not_the_policy_line():
     assert abs(len(summed.encode()) - len(plain.encode())) <= 24  # one line
     assert summary_line in summed and classifier.PROMO_POLICY in summed
     assert summed.index(summary_line) < summed.index(classifier.PROMO_POLICY)
+
+
+async def test_the_dm_check_never_moves_a_promo_ad_off_jev():
+    """#540: "Message me on Instagram" passes the DM rule's text gate, but a
+    Haiku-only label beside the promotion question would move it from Jev to
+    Haiku. The promotion rule owns the message; the DM check is not asked."""
+    posts = _two_channels(DANNIE, PROMO)
+    case = replace(
+        _case(DANNIE, posts, FIRST, {PROMOTIONAL_SPAM: (True, 0.94)}),
+        policy=acting(policy(ring=None, dm_request=True)),
+    )
+    h = harness(case)
+
+    await h.judge(*posts)
+
+    # The first post, alone, is only a possible DM request (Haiku, one
+    # label); the copy's promotion question stays on Jev, with no DM label.
+    assert len(h.calls.jev) == 1
+    assert h.calls.jev[0]["fields"] == [PROMOTIONAL_SPAM]
+    assert len(h.calls.haiku) == 1
+    assert '"promotional_spam"' not in h.calls.haiku[0]
+    assert {p.message_id for p in posts} <= h.deleted()

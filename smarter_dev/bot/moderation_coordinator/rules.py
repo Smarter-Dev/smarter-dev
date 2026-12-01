@@ -38,10 +38,12 @@ from datetime import timedelta
 from smarter_dev.bot.attachment_filter import classify_attachments
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
+from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST as DM_REQUEST_LABEL
 from smarter_dev.bot.moderation_coordinator.model import EVENT_PROMOTION
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_ATTACHMENT_BLOCKED
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_ATTACHMENT_WARNED
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_COPY
+from smarter_dev.bot.moderation_coordinator.model import NOTICE_DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_EDIT_PING
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_MASS_MENTION
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_SCAM_REMOVED
@@ -62,6 +64,7 @@ from smarter_dev.bot.moderation_coordinator.model import participant_label
 from smarter_dev.bot.moderation_coordinator.model import percent
 from smarter_dev.bot.moderation_coordinator.ownership import ATTACHMENT_FILTER
 from smarter_dev.bot.moderation_coordinator.ownership import BUMP_CHANNEL
+from smarter_dev.bot.moderation_coordinator.ownership import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.ownership import EDIT_PING
 from smarter_dev.bot.moderation_coordinator.ownership import MASS_MENTION
 from smarter_dev.bot.moderation_coordinator.ownership import SCAM_GATE
@@ -391,14 +394,94 @@ def _has_handle(content: str) -> bool:
 def scam_lure(content: str) -> bool:
     """A get-rich-quick or off-platform-contact lure (see the block above):
     an off-platform contact phrase or a payout pitch alone, or a dollar
-    figure beside a DM request or a handle. "dm me" alone is a help offer,
-    and a dollar figure alone is a price."""
+    figure beside a DM request or a handle. "dm me" alone is no scam signal
+    (asking for DMs is its own rule, :func:`dm_request_gate`), and a dollar
+    figure alone is a price."""
     if _LURE_OFF_PLATFORM.search(content) or _LURE_PAYOUT.search(content):
         return True
     return bool(
         _LURE_MONEY.search(content)
         and (_LURE_DM_ME.search(content) or _has_handle(content))
     )
+
+
+# ---------------------------------------------------------------------------
+# DM requests (#540)
+# ---------------------------------------------------------------------------
+
+#: The reason a DM-request removal carries (mod history, the report). Stable:
+#: the author's history finds the removal again by it.
+DM_REQUEST_REASON = "asked members to DM the author"
+#: The warning's text, as the member is told by DM and mod history shows it.
+DM_REQUEST_WARNING = (
+    "Asking members to DM you isn't allowed in this server, "
+    "so your message was removed. Keep it in the channel."
+)
+#: What decides which messages are shown to the model at all: any way of
+#: saying "DM/PM me", "my DMs are open", "hit me up", "message me", "reach out
+#: to me", "slide into my DMs". It is wide on purpose and cheap: the model
+#: makes the call (``dm_request``), so a talk about DMs ("I got a scam DM",
+#: "the DM API") costs a request, not a deletion. ``pm`` after a digit is a
+#: time of day ("5 pm"), not a message.
+_DM_REQUEST_GATE = re.compile(
+    _DM_ME + r"|(?<!\d)(?<!\d\s)\b(?:dms?|pms?)\b"
+    r"|\b(?:direct|private)\s+messages?\b"
+    r"|\bhit\s+me\s+up\b|\bhmu\b"
+    r"|\b(?:reach|get\s+in\s+touch|get\s+at)\s+(?:out\s+)?(?:to\s+|with\s+)?me\b"
+    r"|\b(?:send|shoot|drop)\s+me\s+a\s+(?:message|msg|dm|pm|line|text)\b"
+    r"|\bslide\s+(?:in|into)\b",
+    re.IGNORECASE,
+)
+
+
+def dm_request_gate(facts: MessageFacts) -> bool:
+    """Whether the message's text is worth asking the model about. Nothing is
+    decided here: a text that passes is only shown to the classifier."""
+    if facts.is_webhook or facts.author_is_bot:
+        return False
+    return _DM_REQUEST_GATE.search(facts.content) is not None
+
+
+@dataclass(frozen=True, slots=True)
+class DmRequestReview:
+    """A message the text gate passed, to be answered by the ``dm_request``
+    label: does it ask readers to DM/PM its author?
+
+    Only a confident yes does anything: the message is removed and, with
+    ``warn``, the member is warned (:data:`DM_REQUEST_WARNING`) on mod history
+    and by DM, once per incident. Nothing stronger: no timeout, no ban. An
+    unsure, unknown or refused answer proposes nothing (a refusal here is the
+    classifier declining, not a hold: the scam gate's own check holds).
+    """
+
+    facts: MessageFacts
+    warn: bool = True
+
+    labels: frozenset[str] = frozenset({DM_REQUEST_LABEL})
+
+    def resolve(self, verdicts: Verdicts) -> tuple[list[RuleHit], list[str]]:
+        """The hits and the report's lines."""
+        verdict = verdicts[DM_REQUEST_LABEL]
+        facts = self.facts
+        if not verdict.yes:
+            if verdict.no:
+                return [], []
+            return [], [
+                f"DM-request check on <@{facts.author_id}> came back unknown "
+                f"({verdict.describe()}); nothing done."
+            ]
+        return [
+            RuleHit(
+                rule=DM_REQUEST,
+                reason=DM_REQUEST_REASON,
+                target_user_id=facts.author_id,
+                target_name=facts.author_name,
+                sanction=Sanction(gw.WARN) if self.warn else None,
+                cleanup=(Cleanup(facts.channel_id, facts.message_id),),
+                notice=NOTICE_DM_REQUEST if self.warn else None,
+                model_justified=True,
+            )
+        ], []
 
 
 HIGH_SIGNAL_SCAM_LINK = "scam link"

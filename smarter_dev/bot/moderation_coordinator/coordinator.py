@@ -50,6 +50,7 @@ from smarter_dev.bot.moderation_coordinator.decide import decide
 from smarter_dev.bot.moderation_coordinator.decide import enforceable
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
+from smarter_dev.bot.moderation_coordinator.model import HAIKU_LABELS
 from smarter_dev.bot.moderation_coordinator.model import PROMOTIONAL_SPAM
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import TIMEOUT
@@ -621,6 +622,20 @@ class Coordinator:
                         facts.guild_id, facts.author_id, burst_anchor
                     )
 
+        # A message that asks readers to DM its author (#540): shown to the
+        # model when its text could say so; the model makes the call. It is
+        # asked in the same request as any other label.
+        dm_review = None
+        if (
+            policy.dm_request
+            and in_scope(policy.dm_request_channel_ids, facts.channel_id)
+            and rules.dm_request_gate(facts)
+            and not await author_is_staff()
+        ):
+            dm_review = rules.DmRequestReview(
+                facts, warn=policy.document.rules.dm_request.warn
+            )
+
         ring_pending = None
         ring = policy.ring
         if (
@@ -813,6 +828,19 @@ class Coordinator:
             labels.add(BAD_FAITH)
         if ring_pending is not None:
             labels |= ring_pending.labels
+        if (
+            dm_review is not None
+            and (promo_review is not None or ring_pending is not None)
+            and not labels & HAIKU_LABELS
+            and not facts.images
+        ):
+            # Jev answers the ring's and the promotion's questions; a Haiku-only
+            # label beside them would move those validated questions to Haiku.
+            # Those rules own such a message (they remove the ad and warn,
+            # copies included); the DM check waits for the member's next post.
+            dm_review = None
+        if dm_review is not None:
+            labels |= dm_review.labels
         # A Haiku request also describes the message, in case it is deleted
         # (#378): the description is free there, and copies share it.
         summarize = (
@@ -922,6 +950,10 @@ class Coordinator:
                 else "Jev",
             )
             hits += promo_hits
+            review += lines
+        if dm_review is not None:
+            dm_hits, lines = dm_review.resolve(verdicts)
+            hits += dm_hits
             review += lines
         if scam_review is not None:
             # Read the copies again: the verdict outlasts a burst, so a copy

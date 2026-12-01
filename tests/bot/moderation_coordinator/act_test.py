@@ -34,6 +34,7 @@ from smarter_dev.bot.moderation_coordinator.classifier import ClassifierBudget
 from smarter_dev.bot.moderation_coordinator.classifier import ModerationClassifier
 from smarter_dev.bot.moderation_coordinator.coordinator import Coordinator
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
+from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import Attachment
 from smarter_dev.bot.moderation_coordinator.model import AuthorHistory
@@ -2423,3 +2424,71 @@ async def test_the_alert_says_a_real_sanction_already_covers_the_hold():
     [alert] = await _refusal_alerts()
     assert "no hold was added: the member already has a real sanction" in alert
     assert "releases the hold" not in alert
+
+
+# -- asking members to DM the author (#540) -----------------------------------
+
+RECRUIT = "Looking for modders for our project. Dm me if interested"
+
+
+async def _dm_case(*messages, answer=True, **over):
+    case = ReplayCase(
+        name="dm request",
+        policy=acting(policy(ring=None, **{"dm_request": True, **over})),
+        messages=list(messages),
+        answers={DM_REQUEST: (answer, 0.95), SCAM: (False, 0.9), ABUSE: (False, 0.9)},
+    )
+    h = harness(case)
+    await h.judge(*messages)
+    return h
+
+
+async def test_a_dm_request_is_deleted_and_the_member_warned_by_dm():
+    post = say(PINGER, RECRUIT, NOW)
+    h = await _dm_case(post)
+
+    assert [call[0] for call in h.port.calls] == ["delete"]  # no timeout, no ban
+    assert post.message_id in h.deleted()
+    actions = await _actions()
+    assert sorted(kind for kind, _ in actions) == ["delete", "warn"]
+    assert (gw.WARN, rules.DM_REQUEST_WARNING) in actions
+    assert h.messenger.dms == [
+        (PINGER.id, act_module._warning_dm(rules.DM_REQUEST_WARNING))
+    ]
+    assert not [t for channel, t in h.messenger.posts if channel == post.channel_id]
+    assert len([p for p in h.port.posts if p["channel_id"] == REPORTS]) == 1
+
+
+async def test_a_no_leaves_the_post_alone():
+    post = say(PINGER, "I got a scam DM yesterday", NOW)
+    h = await _dm_case(post, answer=False)
+
+    assert h.port.calls == []
+    assert await _actions() == []
+    assert h.messenger.dms == []
+
+
+async def test_with_the_dm_off_the_warning_is_recorded_but_not_sent():
+    post = say(PINGER, RECRUIT, NOW)
+    from smarter_dev.shared import moderation_policy as mp
+
+    document = mp.PolicyDocument.model_validate(
+        {"rules": {"dm_request": {"mode": "enforce", "dm": False}}}
+    )
+    h = await _dm_case(post, document=document)
+
+    assert (gw.WARN, rules.DM_REQUEST_WARNING) in await _actions()
+    assert h.messenger.dms == []
+
+
+async def test_copies_of_one_dm_request_warn_once():
+    posts = [
+        replace(say(PINGER, RECRUIT, NOW + timedelta(seconds=i)), channel_id=channel)
+        for i, channel in enumerate([GENERAL, OTHER, THIRD])
+    ]
+    h = await _dm_case(*posts)
+
+    assert {post.message_id for post in posts} <= h.deleted()
+    warns = [reason for kind, reason in await _actions() if kind == gw.WARN]
+    assert warns == [rules.DM_REQUEST_WARNING]
+    assert len(h.messenger.dms) == 1
