@@ -20,7 +20,7 @@ from pydantic_ai.models import Model
 
 from smarter_dev.bot.agents.chat_tools import ChatDeps
 from smarter_dev.bot.agents.chat_tools import add_reaction
-from smarter_dev.bot.agents.chat_tools import chat_tool_functions
+from smarter_dev.bot.agents.chat_tools import embedded_proactive_tool_functions
 from smarter_dev.bot.agents.chat_tools import generate_image
 from smarter_dev.bot.agents.chat_tools import remember
 from smarter_dev.bot.agents.chat_tools import report_behavior
@@ -99,7 +99,7 @@ class ProactiveDeps(ChatDeps):
 
 def parity_tool_functions() -> list:
     """The chat agent's full tool set, in its own registration order."""
-    return chat_tool_functions() + handler_tool_functions()
+    return embedded_proactive_tool_functions() + handler_tool_functions()
 
 
 def _budgeted(tool_function):

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from smarter_dev.bot.services.chat_engine import ChannelEngine
@@ -45,7 +44,6 @@ class ChatEngineRegistry:
         bot: Any,
         channel_id: int,
         guild_id: int,
-        voice_send: Callable[[int, str, int | None], Awaitable[None]],
     ) -> ChannelEngine:
         """Return the active engine for the channel, creating it if needed.
 
@@ -84,7 +82,6 @@ class ChatEngineRegistry:
                 bot=bot,
                 channel_id=channel_id,
                 guild_id=guild_id,
-                voice_send=voice_send,
                 on_deactivate=self._remove,
             )
             self._engines[channel_id] = new_engine

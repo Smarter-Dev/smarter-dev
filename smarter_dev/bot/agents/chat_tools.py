@@ -7,6 +7,7 @@ Pydantic AI Agent as its tool surface.
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import logging
 import mimetypes
@@ -22,6 +23,7 @@ import httpx
 import pydantic_monty as monty
 from pydantic_ai import RunContext
 
+from smarter_dev.bot.agents.image_generator import ImageGenerationError
 from smarter_dev.bot.agents.image_generator import (
     generate_image as generate_image_bytes,
 )
@@ -855,21 +857,30 @@ async def generate_image(ctx: RunContext[ChatDeps], prompt: str) -> str:
         await _post_status(ctx, "Generating an image…")
         try:
             data, mime_type = await generate_image_bytes(prompt)
-        except Exception as e:  # noqa: BLE001
+        except BaseException as e:
+            # BaseException: a cancelled turn (CancelledError) still gives the
+            # slot back. The refund is shielded so the cancellation cannot cut it.
             logger.warning("generate_image: generation failed: %s", type(e).__name__)
             try:
-                await api.post(
-                    f"{IMAGE_QUOTA_PATH}/release", json_data={"guild_id": guild_id}
+                await asyncio.shield(
+                    api.post(
+                        f"{IMAGE_QUOTA_PATH}/release", json_data={"guild_id": guild_id}
+                    )
                 )
                 reserved = (
                     await api.get(
                         f"{IMAGE_QUOTA_PATH}/quota", params={"guild_id": guild_id}
                     )
                 ).json()
-            except Exception:  # noqa: BLE001
+            except BaseException:  # noqa: BLE001
                 log_exception(logger, "generate_image: quota refund failed", level=logging.DEBUG)
+            if not isinstance(e, Exception):
+                raise
+            # An ImageGenerationError's message is written to be relayed (it
+            # never quotes the prompt); any other exception is named only.
+            cause = str(e) if isinstance(e, ImageGenerationError) else type(e).__name__
             return (
-                f"Image generation failed ({type(e).__name__}); no image was "
+                f"Image generation failed ({cause}); no image was "
                 f"attached and the slot was refunded. {_format_remaining(reserved)}"
             )
 
@@ -1034,8 +1045,12 @@ async def remember(ctx: RunContext[ChatDeps], text: str) -> str:
     return REMEMBER_TRIMMED if trimmed else REMEMBER_SAVED
 
 
-def chat_tool_functions() -> list:
-    """Return the list of tool callables to register with the chat agent."""
+def embedded_proactive_tool_functions() -> list:
+    """The tool callables the embedded proactive agent registers.
+
+    Image generation belongs to the proactive agent only, so it is listed here
+    and not in :func:`chat_tool_functions`.
+    """
     return [
         web_search,
         web_read,
@@ -1046,3 +1061,11 @@ def chat_tool_functions() -> list:
         generate_image,
         remember,
     ]
+
+
+def chat_tool_functions() -> list:
+    """Return the list of tool callables to register with the chat agent.
+
+    The mention/reply chatbot answers in text: no image generation.
+    """
+    return [f for f in embedded_proactive_tool_functions() if f is not generate_image]

@@ -151,6 +151,10 @@ def _normalized_model_identity(model_name: str | None) -> tuple[str, str, str]:
         # Likewise a Gemini id outside the catalog (the proactive worker's
         # media reader, image review and handler author): served by Google.
         provider_hint = "google-gla"
+    elif not provider_hint and wire.startswith("gpt-image-"):
+        # The proactive agent's pictures (gpt-image-2.6-sunburst): OpenAI's
+        # Images API, billed from the usage it returns.
+        provider_hint = "openai"
     provider = {
         "google-gla": "google",
         "openai": "openai",

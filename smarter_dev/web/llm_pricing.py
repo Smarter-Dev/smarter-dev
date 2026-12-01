@@ -261,6 +261,61 @@ _patch_provider(
     ),
 )
 
+# Gemini 3.8 Flash TTS (Discord voice messages; replaces
+# gemini-2.5-flash-preview-tts, which Google shuts down on 2026-12-18).
+# Rates per Google's Gemini API pricing page (https://aistudio.google.com/docs/pricing,
+# Standard tier, read 2026-12-01): text input $0.50/M and audio output $9.00/M
+# through 2026-12-31, doubling to $1.00/$18.00 on 2027-01-01. Audio output is
+# 25 tokens per second of audio.
+# Placed ahead of the library on purpose: genai-prices has no TTS entry for this
+# id, so its "gemini-3.8-flash" prefix would price it at the chat model's rates.
+_patch_provider(
+    "google",
+    types.ModelInfo(
+        id="gemini-3.8-flash-tts",
+        match=types.ClauseStartsWith(starts_with="gemini-3.8-flash-tts"),
+        prices=[
+            types.ConditionalPrice(
+                constraint=None,
+                prices=types.ModelPrice(
+                    input_mtok=Decimal("0.50"),
+                    output_mtok=Decimal("9.00"),
+                ),
+            ),
+            types.ConditionalPrice(
+                constraint=types.StartDateConstraint(
+                    start_date=datetime.date(2027, 1, 1)
+                ),
+                prices=types.ModelPrice(
+                    input_mtok=Decimal("1.00"),
+                    output_mtok=Decimal("18.00"),
+                ),
+            ),
+        ],
+    ),
+    ahead_of_library=True,
+)
+
+# GPT Image 2.6 Sunburst (the proactive agent's pictures; the Images API reports
+# usage as text-prompt input tokens plus image output tokens). Rates per
+# OpenAI's model page (https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst,
+# read 2026-12-01): text input $5.00/M and image output $30.00/M. Image input
+# ($8.00/M) and cached rates are not used: the agent sends a text prompt only.
+# A medium 1536x1024 picture is about 460 tokens in and 1,130 out, near $0.036.
+# genai-prices has no entry for this id, so without this patch a row prices at $0.
+_patch_provider(
+    "openai",
+    types.ModelInfo(
+        id="gpt-image-2.6-sunburst",
+        match=types.ClauseStartsWith(starts_with="gpt-image-2.6-sunburst"),
+        prices=types.ModelPrice(
+            input_mtok=Decimal("5.00"),
+            output_mtok=Decimal("30.00"),
+        ),
+    ),
+    ahead_of_library=True,
+)
+
 # GPT-5.5 — official legacy rate. Retired for GPT-6 Sol on 2026-09-24; kept
 # for the usage rows it wrote. Long-context requests above 272K input
 # tokens receive a 2x input / 1.5x output multiplier that cannot be separated

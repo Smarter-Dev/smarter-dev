@@ -33,6 +33,7 @@ from smarter_dev.web.bot_admin.jams import validate_jam_form
 from smarter_dev.web.bot_admin.jams import validate_jam_message_form
 from smarter_dev.web.discord_admin_client import DiscordGuildDetail
 from smarter_dev.web.jams import launch
+from smarter_dev.web.jams import permission_check
 from smarter_dev.web.jams import results
 from smarter_dev.web.jams import store
 from smarter_dev.web.jams import teams
@@ -2192,3 +2193,128 @@ async def test_an_edit_that_keeps_the_start_keeps_the_failed_launch(db_session):
     assert jam.name == "Renamed Jam"
     assert jam.launch_error == "Discord was down."
     assert jam.launch_tried_at is not None
+
+
+# -- Bot permissions on the list page ------------------------------------------
+
+
+class _PermissionGuild(_Guild):
+    """A guild that also answers the permission check's reads."""
+
+    BOT, BOT_ROLE = "900", "200"
+
+    def __init__(self, bot_permissions: int) -> None:
+        super().__init__()
+        self.bot_permissions = bot_permissions
+        self.reads: list[str] = []
+
+    async def get_bot_user_id(self) -> str:
+        self.reads.append("get_bot_user_id")
+        return self.BOT
+
+    async def get_guild_roles(self, guild_id: str):
+        self.reads.append("get_guild_roles")
+        return [
+            SimpleNamespace(id=GUILD, position=0, permissions=0),
+            SimpleNamespace(
+                id=self.BOT_ROLE, position=5, permissions=self.bot_permissions
+            ),
+            SimpleNamespace(id="20", position=1, permissions=0),
+        ]
+
+    async def get_member_role_ids(self, guild_id: str, user_id: str) -> list[str]:
+        self.reads.append("get_member_role_ids")
+        return [self.BOT_ROLE]
+
+    async def get_guild_channel_objects(self, guild_id: str) -> list[dict]:
+        self.reads.append("get_guild_channel_objects")
+        return [
+            {"id": "11", "name": "jam-news", "type": 0},
+            {"id": "12", "name": "jam-chat", "type": 0},
+            {
+                "id": "14",
+                "name": "jam-showcase",
+                "type": 15,
+                "permission_overwrites": [
+                    {"id": GUILD, "type": 0, "allow": "0", "deny": str(1 << 11)}
+                ],
+            },
+        ]
+
+
+async def test_list_does_not_check_permissions_until_asked(db_session):
+    await _seed_jam(db_session)
+    discord = _PermissionGuild(1 << 3)
+
+    response, _, _, html = await _call("jams_list", db_session, discord=discord)
+
+    assert response.context["permissions"] is None
+    assert discord.reads == []
+    assert "Bot permissions" in html
+    assert "?check=permissions#bot-permissions" in html
+    assert "Check permissions" in html
+
+
+async def test_list_shows_every_permission_ok_for_an_administrator(db_session):
+    await _seed_jam(db_session, showcase_tag_id="1", year_tag_id="2", launched_at=START)
+    discord = _PermissionGuild(1 << 3)
+
+    response, _, _, html = await _call(
+        "jams_list", db_session, discord=discord, check="permissions"
+    )
+
+    assert response.context["permissions"].ok
+    assert "The bot has every permission the jam uses." in html
+    assert "has Administrator" in html
+    assert "Missing" not in html
+    assert "Check again" in html
+    assert discord.calls == []
+
+
+async def test_list_says_what_to_change_for_each_missing_permission(db_session):
+    await _seed_jam(db_session, showcase_tag_id="1", year_tag_id="2", launched_at=START)
+    # Everything the jam uses except Manage Permissions; the forum is closed.
+    everything = 0
+    for need in permission_check.NEEDS:
+        everything |= need.bit
+    discord = _PermissionGuild(everything & ~permission_check.MANAGE_ROLES)
+
+    response, _, _, html = await _call(
+        "jams_list", db_session, discord=discord, check="permissions"
+    )
+
+    report = response.context["permissions"]
+    assert report.missing == 3
+    assert "3 permissions missing." in html
+    assert "turn on Manage Roles for the bot&#39;s role." in html
+    assert "In #jam-showcase, allow Manage Permissions for the bot&#39;s role." in html
+    assert "In #jam-showcase, allow Create Posts for the bot&#39;s role." in html
+    assert discord.calls == []
+
+
+async def test_list_still_renders_when_the_permission_check_fails(db_session):
+    await _seed_jam(db_session)
+    discord = _PermissionGuild(1 << 3)
+    discord.get_guild_roles = AsyncMock(side_effect=discord_error(500))
+
+    response, _, _, html = await _call(
+        "jams_list", db_session, discord=discord, check="permissions"
+    )
+
+    assert response.status_code == 200
+    assert response.context["permissions"].error
+    assert "The permissions could not be checked." in html
+    assert "Holiday Chatbot Jam" in html
+    assert "Set up channels and role" in html or "Check channels and role" in html
+    assert discord.calls == []
+
+
+async def test_list_ignores_any_other_check_value(db_session):
+    discord = _PermissionGuild(1 << 3)
+
+    response, _, _, _ = await _call(
+        "jams_list", db_session, discord=discord, check="everything"
+    )
+
+    assert response.context["permissions"] is None
+    assert discord.reads == []

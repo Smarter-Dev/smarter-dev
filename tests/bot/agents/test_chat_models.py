@@ -25,7 +25,6 @@ def _brief(
     search_findings: list[str] | None = None,
     questions: list[str] | None = None,
     response_language: str = "english",
-    send_voice: bool = False,
     reply_directly: bool = False,
 ) -> WriterBrief:
     return WriterBrief(
@@ -41,7 +40,6 @@ def _brief(
             else questions
         ),
         response_language=response_language,
-        send_voice=send_voice,
         reply_directly=reply_directly,
     )
 
@@ -61,7 +59,6 @@ def test_writer_brief_valid():
     ]
     assert brief.questions == ["Do async generators leak memory?"]
     assert brief.response_language == "english"
-    assert brief.send_voice is False
     assert brief.reply_directly is False
 
 
@@ -84,18 +81,6 @@ def test_writer_brief_rejects_entirely_empty_content():
     """A populated brief must carry at least one summary/finding/question."""
     with pytest.raises(ValueError):
         _brief(message_summaries=[], search_findings=[], questions=[])
-
-
-def test_writer_brief_non_english_redirect_must_be_text_only():
-    """Parity with TurnDecision's 'English redirect must be text-only' rule:
-    a non-English turn may not also request a voice message."""
-    with pytest.raises(ValueError):
-        _brief(response_language="french", send_voice=True)
-
-
-def test_writer_brief_english_allows_voice():
-    brief = _brief(response_language="english", send_voice=True)
-    assert brief.send_voice is True
 
 
 # --------------------------------------------------------------------------- #
@@ -161,18 +146,10 @@ def test_briefing_decision_allows_brief_at_exactly_five():
 # --------------------------------------------------------------------------- #
 
 
-def test_writer_output_with_voice_summary():
-    output = WriterOutput(
-        message="Async generators are cleaned up like any other object.",
-        voice_summary="Async generators get garbage collected normally.",
-    )
-    assert output.message.startswith("Async generators")
-    assert output.voice_summary is not None
-
-
-def test_writer_output_without_voice_summary():
+def test_writer_output_carries_only_the_message():
     output = WriterOutput(message="They're garbage collected normally.")
-    assert output.voice_summary is None
+    assert output.message.startswith("They're")
+    assert set(WriterOutput.model_fields) == {"message"}
 
 
 def test_writer_output_rejects_empty_message():

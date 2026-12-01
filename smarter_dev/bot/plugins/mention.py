@@ -50,41 +50,6 @@ logger = logging.getLogger(__name__)
 plugin = lightbulb.Plugin("mention")
 
 
-async def _voice_send(
-    channel_id: int,
-    text: str,
-    reply_to: int | None,
-    instruction: str | None = None,
-):
-    """Send ``text`` as a voice message via the bot's voice service.
-
-    ``instruction`` (if provided by the agent) is a natural-language stage
-    direction passed to Gemini TTS to shape tone / pacing / emotion.
-
-    Returns the ``TTSUsage`` from the voice service on success so the engine
-    can record tokens + cost on the persisted turn. Returns None when we
-    fell back to a text reply (no voice service available).
-    """
-    voice_service = getattr(plugin.bot, "d", {}).get("voice_service") or (
-        getattr(plugin.bot, "d", {}).get("_services", {}).get("voice_service")
-    )
-    if voice_service is None:
-        logger.warning("voice_service not registered — cannot send voice message")
-        await plugin.bot.rest.create_message(
-            channel_id,
-            text[:2000],
-            reply=reply_to if reply_to else hikari.UNDEFINED,
-        )
-        return None
-    return await voice_service.synthesize_and_send(
-        bot=plugin.bot,
-        channel_id=channel_id,
-        text=text,
-        reply_to_message_id=reply_to,
-        instruction=instruction,
-    )
-
-
 def _chat_limit_redis(bot: Any) -> Any | None:
     """The shared chat-memory Redis used for the per-user message limit.
 
@@ -253,8 +218,8 @@ async def _proactive_channel(bot: Any, event: hikari.MessageCreateEvent) -> bool
     A proactive-enabled channel belongs entirely to the proactive plugin: no
     mention, reply, auto-respond or observe path here may run. Fail-soft the
     other way from auto-respond: a lookup failure means "not proactive", so
-    an API blip never silences the classic chat bot. A post in a forum the
-    proactive agent runs for whole counts too, unless the post is off.
+    an API blip never silences the classic chat bot. A thread of a forum or
+    channel the proactive agent runs counts too, unless the thread is off.
     """
     service = _proactive_service(bot)
     if service is None:
@@ -371,12 +336,10 @@ async def _activate_engine(registry: Any, event: hikari.MessageCreateEvent) -> N
         bot=plugin.bot,
         channel_id=event.channel_id,
         guild_id=event.guild_id,
-        voice_send=_voice_send,
     )
     if not existing_active:
         # Brand new engagement: kick off the initial activation. The
-        # engine reads the channel history and decides for itself
-        # whether to reply with voice.
+        # engine reads the channel history and answers in text.
         engine.trigger_initial(event.message)
     else:
         # Engine already active — enqueue this @mention/reply and

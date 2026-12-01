@@ -1,11 +1,11 @@
-"""Discord forum posts: which forum a post belongs to, and what it is about.
+"""Discord threads: which channel a thread belongs to, and what it is about.
 
-A forum's posts are threads, each with its own channel id, so a settings row
-keyed on the forum never matches a message sent in one of its posts. The
-proactive agent can be switched on for a whole forum (#248): a post with no
-settings row of its own inherits its forum's, and a row for the post itself
-(``/proactive off`` inside it) wins. Threads of ordinary text channels do not
-inherit.
+A thread has its own channel id, so a settings row keyed on its parent never
+matches a message sent in the thread. The proactive agent can be switched on
+for a whole forum (#248) or a text or announcement channel (#529): a thread
+(a forum's post, or a public, private or announcement thread of a text
+channel) with no settings row of its own inherits its parent's, and a row
+for the thread itself (``/proactive off`` inside it) wins, on or off.
 """
 
 from __future__ import annotations
@@ -97,49 +97,71 @@ async def resolve_forum_tag_names(
         return [str(tag_id) for tag_id in tag_ids]  # Fall back to IDs
 
 
-class ForumParents:
-    """Post (thread) id → forum id, from the bot's cache, else Discord REST.
+@dataclass(frozen=True)
+class ThreadParent:
+    """The channel a thread belongs to, and whether that channel is a forum
+    (a forum's threads are its posts)."""
 
-    ``None`` means the channel is not a forum post: a plain channel, a
-    text-channel thread, or one Discord says is gone. A lookup Discord could
-    not answer (or refused, which a permission change can undo) is not
-    remembered, so the next message asks again.
+    parent_id: str
+    is_forum: bool
+
+
+class ForumParents:
+    """Thread id → its parent channel, from the bot's cache, else Discord REST.
+
+    ``None`` means the channel is not a thread: a plain channel, or one
+    Discord says is gone. A lookup Discord could not answer (or refused,
+    which a permission change can undo) is not remembered, so the next
+    message asks again.
     """
 
     def __init__(self, bot):
         self.bot = bot
-        self._parents: OrderedDict[str, str | None] = OrderedDict()
+        self._parents: OrderedDict[str, ThreadParent | None] = OrderedDict()
         # Channel id -> whether it is a forum; a channel's type never changes.
         self._forums: OrderedDict[str, bool] = OrderedDict()
 
-    def known_forum_for(self, channel_id: str) -> str | None:
-        """The forum already looked up for this channel; never calls Discord."""
+    def known_parent_for(self, channel_id: str) -> ThreadParent | None:
+        """The parent already looked up for this thread; never calls Discord."""
         return self._parents.get(str(channel_id))
 
-    async def forum_for(self, channel_id: str, *, strict: bool = False) -> str | None:
-        """The post's forum, or None when it is not a forum post. A lookup
+    def known_forum_for(self, channel_id: str) -> str | None:
+        """The forum already looked up for this post; never calls Discord."""
+        parent = self.known_parent_for(channel_id)
+        return parent.parent_id if parent is not None and parent.is_forum else None
+
+    async def parent_for(
+        self, channel_id: str, *, strict: bool = False
+    ) -> ThreadParent | None:
+        """The thread's parent, or None when it is not a thread. A lookup
         Discord could not answer is None too, unless ``strict``: then it
-        raises, for a caller that must tell "unknown" from "not a post"."""
+        raises, for a caller that must tell "unknown" from "not a thread"."""
         channel_id = str(channel_id)
         if channel_id in self._parents:
             self._parents.move_to_end(channel_id)
             return self._parents[channel_id]
         try:
-            forum_id = await self._lookup(channel_id)
+            parent = await self._lookup(channel_id)
         except hikari.NotFoundError:
-            forum_id = None
-        except Exception:  # noqa: BLE001 — unknown means "not a forum post"
+            parent = None
+        except Exception:  # noqa: BLE001 — unknown means "not a thread"
             if strict:
                 raise
             log_exception(
                 logger,
-                "forum parent lookup failed channel=%s",
+                "thread parent lookup failed channel=%s",
                 channel_id,
                 level=logging.WARNING,
             )
             return None
-        _remember(self._parents, channel_id, forum_id)
-        return forum_id
+        _remember(self._parents, channel_id, parent)
+        return parent
+
+    async def forum_for(self, channel_id: str, *, strict: bool = False) -> str | None:
+        """The post's forum, or None when it is not a forum post (a thread of
+        a text channel included)."""
+        parent = await self.parent_for(channel_id, strict=strict)
+        return parent.parent_id if parent is not None and parent.is_forum else None
 
     async def is_forum(self, channel_id: str) -> bool | None:
         """Whether the channel is a forum (or media channel) itself; None
@@ -185,16 +207,16 @@ class ForumParents:
             )
         return channel
 
-    async def _lookup(self, channel_id: str) -> str | None:
+    async def _lookup(self, channel_id: str) -> ThreadParent | None:
         thread = await self.channel(channel_id)
         if _channel_type(thread) not in THREAD_CHANNEL_TYPES:
             return None
         parent_id = getattr(thread, "parent_id", None)
         if parent_id is None:
             return None
-        if not await self._is_forum(str(parent_id)):
-            return None
-        return str(parent_id)
+        return ThreadParent(
+            parent_id=str(parent_id), is_forum=await self._is_forum(str(parent_id))
+        )
 
 
 def _remember(cache: OrderedDict, key: str, value) -> None:
@@ -216,35 +238,44 @@ def forum_parents(bot) -> ForumParents:
 class EffectiveSettings:
     """The proactive settings that apply to a channel.
 
-    ``forum_id`` is set when they are the post's forum's, inherited because
-    the post has no settings row of its own. ``held`` says an enabled
-    forum's post is off for now because the consumer that would run it
-    cannot run forum posts.
+    ``parent_id`` is set when they are the thread's parent's (a forum, or a
+    text or announcement channel), inherited because the thread has no
+    settings row of its own; ``parent_is_forum`` says which. ``held`` says
+    an enabled parent's thread is off for now because the consumer that
+    would run it cannot run threads of that kind.
     """
 
     settings: object
-    forum_id: str | None = None
+    parent_id: str | None = None
+    parent_is_forum: bool = False
     held: bool = False
 
     @property
     def enabled(self) -> bool:
         return bool(self.settings.enabled)
 
+    @property
+    def forum_id(self) -> str | None:
+        """The forum whose settings these are, when they are a forum's."""
+        return self.parent_id if self.parent_is_forum else None
+
 
 async def effective_settings(
     service, parents: ForumParents, guild_id: str, channel_id: str
 ) -> EffectiveSettings:
-    """The channel's own settings, or its forum's when it is a forum post
+    """The channel's own settings, or its parent's when it is a thread
     with no row of its own."""
     own = await service.get_settings(guild_id, channel_id)
-    # A row for the post itself wins, on or off.
+    # A row for the thread itself wins, on or off.
     if own.enabled or getattr(own, "exists", True):
         return EffectiveSettings(own)
-    forum_id = await parents.forum_for(channel_id)
-    if forum_id is None:
+    parent = await parents.parent_for(channel_id)
+    if parent is None:
         return EffectiveSettings(own)
     return EffectiveSettings(
-        await service.get_settings(guild_id, forum_id), forum_id=forum_id
+        await service.get_settings(guild_id, parent.parent_id),
+        parent_id=parent.parent_id,
+        parent_is_forum=parent.is_forum,
     )
 
 
@@ -317,6 +348,13 @@ def forum_post_label(info: ForumPostInfo, forum_name: str) -> str:
     """How the agent sees a post among its channels."""
     tags = f"; tags: {', '.join(info.tag_names)}" if info.tag_names else ""
     return f"{info.title} (post in forum #{forum_name}{tags})"
+
+
+def thread_label(info: ForumPostInfo, parent_name: str) -> str:
+    """How the agent sees a thread of a text or announcement channel among
+    its channels. The title is the thread's, hidden when its author opted
+    out, like a forum post's."""
+    return f"{info.title} (thread in #{parent_name})"
 
 
 def new_post_preamble(info: ForumPostInfo) -> str:

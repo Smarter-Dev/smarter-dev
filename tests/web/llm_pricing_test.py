@@ -650,6 +650,72 @@ class TestGooglePricing:
         assert rates is not None
 
 
+class TestGeminiTTSPricing:
+    """Discord voice messages move from gemini-2.5-flash-preview-tts (shut down
+    2026-12-18) to gemini-3.8-flash-tts. Rows written under the old id must keep
+    pricing, and the new id must not fall through to the chat model's rates."""
+
+    @staticmethod
+    def _total(model: str, day: datetime.date, tokens_in: int, tokens_out: int):
+        from genai_prices import Usage
+        from genai_prices import calc_price
+
+        stamp = datetime.datetime.combine(
+            day, datetime.time(12), tzinfo=datetime.UTC
+        )
+        return calc_price(
+            Usage(input_tokens=tokens_in, output_tokens=tokens_out),
+            model,
+            provider_id="google",
+            genai_request_timestamp=stamp,
+        ).total_price
+
+    def test_new_model_rates_and_the_dated_doubling(self):
+        before = datetime.date(2026, 12, 31)
+        after = datetime.date(2027, 1, 1)
+        assert self._total("gemini-3.8-flash-tts", before, 1_000_000, 1_000_000) == (
+            Decimal("9.50")
+        )
+        assert self._total("gemini-3.8-flash-tts", after, 1_000_000, 1_000_000) == (
+            Decimal("19.00")
+        )
+
+    def test_new_model_is_not_priced_as_the_chat_model(self):
+        # "gemini-3.8-flash" prices 1M/1M at $4.50; the TTS id must not match it.
+        assert calc_cost(1_000_000, 1_000_000, "gemini-3.8-flash-tts") in (
+            Decimal("9.50"),
+            Decimal("19.00"),
+        )
+
+    def test_voice_turn_is_priced_not_zero(self):
+        # ~10 s of speech: 250 audio tokens out, ~60 text tokens in.
+        assert calc_cost(60, 250, "gemini-3.8-flash-tts") > Decimal("0")
+
+    def test_retired_model_still_prices_past_rows(self):
+        assert calc_cost(1_000_000, 1_000_000, "gemini-2.5-flash-preview-tts") == (
+            Decimal("10.50")
+        )
+
+
+class TestGptImagePricing:
+    """The proactive agent's pictures are billed from the usage OpenAI returns."""
+
+    def test_rates(self):
+        assert calc_cost(1_000_000, 1_000_000, "gpt-image-2.6-sunburst") == (
+            Decimal("35.00")
+        )
+
+    def test_one_picture_is_priced_not_zero(self):
+        # ~458 text tokens in, ~1,132 image tokens out: about $0.036.
+        cost = calc_cost(458, 1132, "gpt-image-2.6-sunburst")
+        assert Decimal("0.035") < cost < Decimal("0.037")
+
+    def test_provider_prefixed_id_prices_the_same(self):
+        assert calc_cost(458, 1132, "openai:gpt-image-2.6-sunburst") == calc_cost(
+            458, 1132, "gpt-image-2.6-sunburst"
+        )
+
+
 class TestOpenAIPricing:
     """Retired GPT-5.x ids are priced by genai-prices' own entries (#5).
 

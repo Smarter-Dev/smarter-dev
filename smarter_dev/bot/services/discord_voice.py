@@ -188,10 +188,72 @@ class TTSUsage:
 
 @dataclass
 class TTSResult:
-    """PCM bytes from a TTS call, paired with its usage metadata."""
+    """PCM bytes from a TTS call, paired with its usage metadata.
+
+    ``pcm`` is always raw little-endian PCM, never a WAV container. The format
+    fields are set only when the response described its own format (a WAV
+    header); ``None`` means "the configured ``voice_tts_*`` format".
+    """
 
     pcm: bytes
     usage: TTSUsage
+    sample_rate: int | None = None
+    channels: int | None = None
+    sample_width: int | None = None
+
+    def audio_format(self, settings: Settings) -> tuple[int, int, int]:
+        """(sample_rate, channels, sample_width) of ``pcm``."""
+        return (
+            self.sample_rate or settings.voice_tts_sample_rate,
+            self.channels or settings.voice_tts_channels,
+            self.sample_width or settings.voice_tts_sample_width,
+        )
+
+
+_WAV_MIME_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"})
+
+
+def _l16_format(mime_type: str | None) -> dict[str, int]:
+    """Format fields carried by an ``audio/L16;rate=24000;channels=1`` mime type.
+
+    Returns only what the mime type states: ``sample_width`` 2 for L16 itself,
+    and ``sample_rate`` / ``channels`` when a positive integer parameter is
+    present. Anything else is left out so the configured value applies.
+    """
+    head, *params = (mime_type or "").split(";")
+    if head.strip().lower() != "audio/l16":
+        return {}
+    found = {"sample_width": 2}
+    for param in params:
+        key, _, value = param.partition("=")
+        field = {"rate": "sample_rate", "channels": "channels"}.get(key.strip().lower())
+        value = value.strip()
+        if field and value.isascii() and value.isdigit() and int(value) > 0:
+            found[field] = int(value)
+    return found
+
+
+def _is_wav(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+
+def _unwrap_wav(data: bytes) -> tuple[bytes, int, int, int]:
+    """Read PCM frames and (rate, channels, width) out of a WAV container.
+
+    Only 16-bit PCM is accepted: ``waveform_from_pcm`` unpacks int16 samples,
+    and anything else would be played back as noise.
+    """
+    try:
+        with wave.open(io.BytesIO(data), "rb") as reader:
+            channels = reader.getnchannels()
+            width = reader.getsampwidth()
+            rate = reader.getframerate()
+            frames = reader.readframes(reader.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"TTS returned an unreadable WAV: {exc}") from exc
+    if width != 2:
+        raise ValueError(f"TTS returned {width * 8}-bit WAV audio; only 16-bit is supported")
+    return frames, rate, channels, width
 
 
 def get_gemini_client_for_tts(model_name: str | None = None):
@@ -236,13 +298,26 @@ def generate_tts(
 
     data = part.inline_data.data
     if isinstance(data, bytes):
-        pcm = data
+        audio = data
     else:
         data += "=" * (-len(data) % 4)
-        pcm = base64.b64decode(data)
+        audio = base64.b64decode(data)
 
     usage = _extract_tts_usage(response, model)
-    return TTSResult(pcm=pcm, usage=usage)
+
+    # Raw PCM is what generate_content returned for 2.5 Flash TTS. Newer models
+    # may return a WAV container instead (their Interactions API does by
+    # default); wrapping that again would play the RIFF header as a click.
+    mime_raw = getattr(part.inline_data, "mime_type", None)
+    mime = (mime_raw or "").split(";")[0].strip().lower()
+    if _is_wav(audio):
+        pcm, rate, channels, width = _unwrap_wav(audio)
+        return TTSResult(
+            pcm=pcm, usage=usage, sample_rate=rate, channels=channels, sample_width=width
+        )
+    if mime in _WAV_MIME_TYPES:
+        raise ValueError(f"TTS reported {mime} but the audio has no WAV header")
+    return TTSResult(pcm=audio, usage=usage, **_l16_format(mime_raw))
 
 
 def generate_tts_pcm(
@@ -339,12 +414,8 @@ class VoiceService(BaseService):
         pcm = tts_result.pcm
         usage = tts_result.usage
 
-        wav = build_wave_bytes(
-            pcm,
-            self._settings.voice_tts_sample_rate,
-            self._settings.voice_tts_channels,
-            self._settings.voice_tts_sample_width,
-        )
+        sample_rate, channels, sample_width = tts_result.audio_format(self._settings)
+        wav = build_wave_bytes(pcm, sample_rate, channels, sample_width)
         ogg_bytes = await self.media_client.transcode_wav_to_opus_ogg(
             wav,
             bitrate=self._settings.voice_opus_bitrate,
@@ -354,16 +425,8 @@ class VoiceService(BaseService):
             token=str(token),
             channel_id=channel_id,
             ogg_bytes=ogg_bytes,
-            duration=pcm_duration_secs(
-                pcm,
-                self._settings.voice_tts_sample_rate,
-                self._settings.voice_tts_channels,
-                self._settings.voice_tts_sample_width,
-            ),
-            waveform=waveform_from_pcm(
-                pcm,
-                self._settings.voice_tts_sample_width,
-            ),
+            duration=pcm_duration_secs(pcm, sample_rate, channels, sample_width),
+            waveform=waveform_from_pcm(pcm, sample_width),
             reply_to_message_id=reply_to_message_id,
         )
         return usage

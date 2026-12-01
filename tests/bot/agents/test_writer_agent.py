@@ -1,7 +1,7 @@
 """Tests for the tool-less WRITER agent used in two-stage chat mode.
 
 Covers the pure ``build_writer_prompt`` renderer (message summaries, search
-findings, verbatim questions, language, voice on/off) and ``get_writer_agent``
+findings, verbatim questions, language) and ``get_writer_agent``
 construction (no tools, ``WriterOutput`` output, per-model caching, and the
 DigitalOcean ``PromptedOutput`` path).
 """
@@ -82,29 +82,6 @@ def test_prompt_omits_empty_sections():
     assert "what is a monad?" in prompt
 
 
-def test_prompt_includes_voice_instruction_when_send_voice_true():
-    brief = WriterBrief(
-        message_summaries=["Dana asked for a spoken summary of async/await"],
-        questions=["can you explain async await out loud?"],
-        response_language="english",
-        send_voice=True,
-    )
-    prompt = build_writer_prompt(brief)
-    assert "voice" in prompt.lower()
-    assert "voice_summary" in prompt
-
-
-def test_prompt_omits_voice_instruction_when_send_voice_false():
-    brief = WriterBrief(
-        message_summaries=["Eve asked about list comprehensions"],
-        questions=["how do list comprehensions work?"],
-        response_language="english",
-        send_voice=False,
-    )
-    prompt = build_writer_prompt(brief)
-    assert "voice_summary" not in prompt
-
-
 def test_build_writer_prompt_is_pure():
     """Rendering must not mutate the brief it is handed."""
     brief = WriterBrief(
@@ -112,7 +89,6 @@ def test_build_writer_prompt_is_pure():
         search_findings=["finding"],
         questions=["what is X?"],
         response_language="english",
-        send_voice=False,
     )
     before = brief.model_dump()
     build_writer_prompt(brief)

@@ -386,7 +386,6 @@ def render_metadata_xml(
     now_utc: datetime,
     topic: str | None,
     notes: str | None,
-    image_quota: dict | None = None,
     model_name: str | None = None,
     reasoning_level: str | None = None,
     long_term_memory: str | None = None,
@@ -405,7 +404,6 @@ def render_metadata_xml(
         now_utc=now_utc,
         topic=topic,
         notes=notes,
-        image_quota=image_quota,
         model_name=model_name,
         reasoning_level=reasoning_level,
         long_term_memory=long_term_memory,
@@ -456,7 +454,6 @@ def _memory_arguments(
 def build_agent_call(
     agent_input: InitialAgentInput | FollowupAgentInput,
     prior_history: list[ModelMessage],
-    image_quota: dict | None = None,
     model_name: str | None = None,
     reasoning_level: str | None = None,
 ) -> tuple[str, list[ModelMessage]]:
@@ -494,7 +491,6 @@ def build_agent_call(
                 now_utc=agent_input.now_utc,
                 topic=agent_input.topic,
                 notes=agent_input.notes,
-                image_quota=image_quota,
                 model_name=model_name,
                 reasoning_level=reasoning_level,
                 **memory_arguments,
@@ -520,7 +516,6 @@ def build_agent_call(
         now_utc=agent_input.now_utc,
         topic=agent_input.topic,
         notes=agent_input.notes,
-        image_quota=image_quota,
         model_name=model_name,
         reasoning_level=reasoning_level,
         **memory_arguments,
@@ -537,7 +532,6 @@ def _render_metadata(
     now_utc: datetime,
     topic: str | None,
     notes: str | None,
-    image_quota: dict | None = None,
     model_name: str | None = None,
     reasoning_level: str | None = None,
     long_term_memory: str | None = None,
@@ -574,21 +568,6 @@ def _render_metadata(
                     "id": model_name,
                     "name": _MODEL_LABEL_BY_ID.get(model_name),
                     "reasoning-level": reasoning_level,
-                },
-            )
-        )
-    if image_quota is not None:
-        # How many technical images can still be generated this hour, and when
-        # the window resets — so the agent knows up front whether it can draw.
-        remaining = image_quota.get("remaining")
-        limit = image_quota.get("limit")
-        chunks.append(
-            _empty_tag(
-                "image-quota",
-                {
-                    "remaining": None if remaining is None else str(remaining),
-                    "limit": None if limit is None else str(limit),
-                    "resets-utc": image_quota.get("resets_at"),
                 },
             )
         )

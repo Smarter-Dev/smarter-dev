@@ -3,7 +3,7 @@
 The tool orchestrates: quota peek → policy review → reserve → generate →
 attach, with a refund when generation fails. These tests inject a fake API
 client (via ``ChatDeps.api_client``) and stub the reviewer + image model so the
-decision logic is exercised without touching Redis or Gemini.
+decision logic is exercised without touching Redis or OpenAI.
 """
 
 from __future__ import annotations
@@ -168,3 +168,47 @@ async def test_generation_failure_refunds_the_slot(monkeypatch):
     assert "refunded" in out.lower()
     assert api.released is True
     assert ctx.deps.pending_images == []
+
+
+async def test_generation_failure_relays_the_reason(monkeypatch):
+    from smarter_dev.bot.agents.image_generator import ImageGenerationError
+
+    monkeypatch.setattr(
+        chat_tools,
+        "generate_image_bytes",
+        AsyncMock(side_effect=ImageGenerationError("the safety filter blocked the prompt")),
+    )
+    api = _FakeAPI(
+        quota={"remaining": 2, "limit": 5, "resets_at": None},
+        reserve={"granted": True, "remaining": 1, "limit": 5, "resets_at": None},
+    )
+
+    out = await generate_image(_ctx(api), "UML class diagram")
+
+    assert "the safety filter blocked the prompt" in out
+    assert "refunded" in out.lower()
+    assert api.released is True
+
+
+async def test_a_cancelled_generation_still_refunds_the_slot(monkeypatch):
+    import asyncio
+
+    started = asyncio.Event()
+
+    async def hang(prompt):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(chat_tools, "generate_image_bytes", hang)
+    api = _FakeAPI(
+        quota={"remaining": 2, "limit": 5, "resets_at": None},
+        reserve={"granted": True, "remaining": 1, "limit": 5, "resets_at": None},
+    )
+    task = asyncio.create_task(generate_image(_ctx(api), "UML class diagram"))
+    await started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert api.released is True

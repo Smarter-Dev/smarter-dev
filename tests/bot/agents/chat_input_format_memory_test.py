@@ -2,7 +2,7 @@
 
 ``<what-i-remember>`` (the long-term blob), ``<from-today>`` (notes the agent
 kept since midnight UTC) and ``<what-i-did>`` (the rolling hour of things the
-bot's account actually did) sit between ``<image-quota/>`` and ``<topic>`` —
+bot's account actually did) sit between ``<your-model/>`` and ``<topic>`` —
 deliberately far-to-near, with the per-channel scratchpad staying nearest.
 
 Every block is omitted entirely when it has nothing in it: an empty memory tag
@@ -314,7 +314,7 @@ def test_followup_re_emits_the_blob_after_compaction():
 # -- placement -----------------------------------------------------------
 
 
-def test_memory_blocks_sit_between_the_image_quota_and_the_topic():
+def test_memory_blocks_sit_between_the_model_tag_and_the_topic():
     prompt, _ = build_agent_call(
         _initial(
             topic="soft shadows",
@@ -324,11 +324,11 @@ def test_memory_blocks_sit_between_the_image_quota_and_the_topic():
             guild_events=[_timeout_event()],
         ),
         [],
-        image_quota={"remaining": 2, "limit": 3, "resets_at": "2026-08-06T15:00Z"},
+        model_name="test-model",
     )
 
     order = [
-        prompt.index("<image-quota"),
+        prompt.index("<your-model"),
         prompt.index("<what-i-remember"),
         prompt.index("<from-today>"),
         prompt.index("<what-i-did"),

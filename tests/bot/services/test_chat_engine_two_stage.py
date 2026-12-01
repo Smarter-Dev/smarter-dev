@@ -8,7 +8,7 @@ unset/empty (or stale) the engine keeps today's exact single-agent behaviour.
 
 The drafter/writer agents, memory, input builders, and Redis budget helpers are
 all patched — these verify the engine's *wiring*: which agents it builds, when
-the writer runs, how the reply/voice is dispatched, and that BOTH models' tokens
+the writer runs, how the reply is dispatched, and that BOTH models' tokens
 are metered.
 """
 
@@ -56,7 +56,6 @@ def _initial_input() -> InitialAgentInput:
 
 def _brief(
     *,
-    send_voice: bool = False,
     reply_directly: bool = False,
     language: str = "english",
 ) -> WriterBrief:
@@ -65,7 +64,6 @@ def _brief(
         search_findings=[],
         questions=['"how do I use asyncio?"'],
         response_language=language,
-        send_voice=send_voice,
         reply_directly=reply_directly,
     )
 
@@ -175,7 +173,7 @@ def fake_redis():
     return r
 
 
-def _make_engine(override, fake_redis, voice_send=None):
+def _make_engine(override, fake_redis):
     bot = MagicMock()
     bot.rest = MagicMock()
     bot.rest.create_message = AsyncMock()
@@ -189,14 +187,10 @@ def _make_engine(override, fake_redis, voice_send=None):
     async def _on_deactivate(channel_id: int) -> None:
         pass
 
-    async def _noop_voice(channel_id, text, reply_to, instruction=None):
-        return None
-
     engine = ChannelEngine(
         bot=bot,
         channel_id=42,
         guild_id=99,
-        voice_send=voice_send or _noop_voice,
         on_deactivate=_on_deactivate,
     )
     engine.activation_message = SimpleNamespace(
@@ -537,24 +531,22 @@ async def test_two_stage_silent_brief_never_calls_writer(fake_memory, fake_redis
 
 
 @pytest.mark.asyncio
-async def test_two_stage_voice_request_sends_voice(fake_memory, fake_redis):
-    """A brief with send_voice=True forwards the writer's voice_summary to the
-    voice sender."""
+async def test_two_stage_reply_is_text_only(fake_memory, fake_redis):
+    """The writer's reply goes out as one plain text message — the chatbot has
+    no voice output."""
     worker_agent = MagicMock()
     worker_agent.run = AsyncMock(
-        return_value=_worker_result(_briefing(brief=_brief(send_voice=True)))
+        return_value=_worker_result(_briefing(brief=_brief()))
     )
     writer_agent = MagicMock()
     writer_agent.run = AsyncMock(
         return_value=_writer_result(
-            WriterOutput(message="Here you go.", voice_summary="Spoken answer here.")
+            WriterOutput(message="Text only.")
         )
     )
-    voice_send = AsyncMock(return_value=None)
     engine, _ = _make_engine(
         _override("gemma-4-31b", drafter_model="gpt-6-1-sol"),
         fake_redis,
-        voice_send=voice_send,
     )
 
     with patch(
@@ -570,45 +562,6 @@ async def test_two_stage_voice_request_sends_voice(fake_memory, fake_redis):
     )[3]:
         await engine._run_once(first_activation=True)
 
-    voice_send.assert_awaited_once()
-    assert voice_send.await_args.args[1] == "Spoken answer here."
-
-
-@pytest.mark.asyncio
-async def test_two_stage_no_voice_when_not_requested(fake_memory, fake_redis):
-    """When the brief did NOT ask for voice, a writer voice_summary is dropped —
-    no voice message is sent."""
-    worker_agent = MagicMock()
-    worker_agent.run = AsyncMock(
-        return_value=_worker_result(_briefing(brief=_brief(send_voice=False)))
-    )
-    writer_agent = MagicMock()
-    writer_agent.run = AsyncMock(
-        return_value=_writer_result(
-            WriterOutput(message="Text only.", voice_summary="unsolicited voice")
-        )
-    )
-    voice_send = AsyncMock(return_value=None)
-    engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"),
-        fake_redis,
-        voice_send=voice_send,
-    )
-
-    with patch(
-        "smarter_dev.bot.services.chat_engine.get_worker_agent",
-        return_value=worker_agent,
-    ), patch(
-        "smarter_dev.bot.services.chat_engine.get_writer_agent",
-        return_value=writer_agent,
-    ), _common_patches(fake_memory=fake_memory)[0], _common_patches(
-        fake_memory=fake_memory
-    )[1], _common_patches(fake_memory=fake_memory)[2], _common_patches(
-        fake_memory=fake_memory
-    )[3]:
-        await engine._run_once(first_activation=True)
-
-    voice_send.assert_not_awaited()
     engine.bot.rest.create_message.assert_awaited_once()
     assert (
         engine.bot.rest.create_message.await_args.kwargs["content"] == "Text only."

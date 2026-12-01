@@ -41,24 +41,45 @@ override; an override must name a catalogue id or a `claude-*` id.
 
 ## Voice
 
-Discord voice messages use Gemini TTS directly:
+The mention/reply chatbot no longer sends voice messages; it answers in text.
+`VoiceService` and these settings remain for replaying voice messages the bot
+sent earlier (the admin conversation page) and for pricing history:
 
 | Environment Variable | Default | Purpose |
 |----------------------|---------|---------|
-| `VOICE_TTS_MODEL` | `gemini-2.5-flash-preview-tts` | Gemini TTS model for voice messages |
+| `VOICE_TTS_MODEL` | `gemini-3.8-flash-tts` | Gemini TTS model (admin replay of past voice messages) |
 | `VOICE_TTS_VOICE` | `Kore` | Gemini prebuilt TTS voice |
 | `VOICE_MAX_INPUT_CHARS` | `800` | Maximum response text sent to TTS |
 | `VOICE_WORDS_PER_MINUTE` | `150` | Estimated speaking rate for voice response word budget |
 | `VOICE_MAX_DURATION_SECONDS` | `30` | Target maximum spoken duration for voice responses |
 | `VOICE_OPUS_BITRATE` | `48k` | Opus bitrate for the Discord voice attachment |
 
+## Image generation
+
+The mention/reply chatbot does not draw. Pictures come from the proactive
+agent (the `Smarter-Dev/proactive-agent` worker), which draws on its own
+initiative with OpenAI's Images API (`gpt-image-2.6-sunburst`, 1536x1024,
+`quality: medium`, PNG, `moderation` at its default) using the
+`openai-api-key` credential, and which records each generation in the usage
+ledger. The key must be allowed to request images (the
+`api.model.images.request` scope on a restricted project key).
+
+`smarter_dev/bot/agents/image_generator.py` and the `generate_image` function
+in `chat_tools.py` stay only because the embedded proactive agent
+(`smarter_dev/bot/proactive/`, used for guilds not served by the worker)
+imports them; the chatbot does not register the tool.
+
+| Environment Variable | Default | Purpose |
+|----------------------|---------|---------|
+| `IMAGE_GENERATOR_MODEL` | `gpt-image-2.6-sunburst` | Image model for the embedded path's `generate_image` |
+
 ## API keys
 
 `build_model_for` reads keys from the environment (and `.env` locally):
 
 ```bash
-OPENAI_API_KEY=your_openai_api_key        # OpenAI catalogue models
-GEMINI_API_KEY=your_gemini_api_key        # Gemini models and voice TTS
+OPENAI_API_KEY=your_openai_api_key        # OpenAI catalogue models and (embedded proactive) image generation
+GEMINI_API_KEY=your_gemini_api_key        # Gemini models and voice replay TTS
 ANTHROPIC_API_KEY=your_anthropic_api_key  # Claude models (CLAUDE_API_KEY also read)
 OPENROUTER_API_KEY=your_openrouter_key    # OpenRouter models
 ```

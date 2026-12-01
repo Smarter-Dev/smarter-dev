@@ -218,6 +218,17 @@ class DiscordAdminClient(DiscordBotClient):
         """The bot's own user id."""
         return (await self._request("GET", "/users/@me")).json()["id"]
 
+    async def get_member_role_ids(self, guild_id: str, user_id: str) -> list[str]:
+        """The ids of the roles a member has, without @everyone."""
+        member = (
+            await self._request("GET", f"/guilds/{guild_id}/members/{user_id}")
+        ).json()
+        return [str(role_id) for role_id in member.get("roles") or []]
+
+    async def get_guild_channel_objects(self, guild_id: str) -> list[dict]:
+        """A guild's channels as Discord's own objects, overwrites included."""
+        return list((await self._request("GET", f"/guilds/{guild_id}/channels")).json())
+
     async def create_guild_channel(
         self, guild_id: str, payload: dict, *, reason: str
     ) -> DiscordChannel:
@@ -286,6 +297,31 @@ class DiscordAdminClient(DiscordBotClient):
             headers={"X-Audit-Log-Reason": reason},
         )
         return list(response.json().get("available_tags") or [])
+
+    async def get_channel_overwrites(self, channel_id: str) -> list[dict]:
+        """A channel's permission overwrites, as Discord's overwrite objects."""
+        channel = (await self._request("GET", f"/channels/{channel_id}")).json()
+        return list(channel.get("permission_overwrites") or [])
+
+    async def set_channel_overwrite(
+        self, channel_id: str, overwrite: dict, *, reason: str
+    ) -> None:
+        """Replace one permission overwrite of a channel.
+
+        ``overwrite`` is Discord's overwrite object: ``id``, ``type``,
+        ``allow`` and ``deny``. Needs the Manage Permissions permission in the
+        channel, and the bot can only change a permission it holds there.
+        """
+        await self._request(
+            "PUT",
+            f"/channels/{channel_id}/permissions/{overwrite['id']}",
+            json={
+                "type": overwrite["type"],
+                "allow": str(overwrite["allow"]),
+                "deny": str(overwrite["deny"]),
+            },
+            headers={"X-Audit-Log-Reason": reason},
+        )
 
     async def get_channel_guild_id(self, channel_id: str) -> str | None:
         """The guild a channel or thread belongs to, as the bot sees it.

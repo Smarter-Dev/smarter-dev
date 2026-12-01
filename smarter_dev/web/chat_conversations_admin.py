@@ -310,10 +310,7 @@ class ChatConversationsAdminController(Controller):
             raise NotFoundException(detail="Voice synthesis failed")
 
         wav = build_wave_bytes(
-            tts_result.pcm,
-            settings.voice_tts_sample_rate,
-            settings.voice_tts_channels,
-            settings.voice_tts_sample_width,
+            tts_result.pcm, *tts_result.audio_format(settings)
         )
         media_client = MediaClient.from_settings(settings)
         try:

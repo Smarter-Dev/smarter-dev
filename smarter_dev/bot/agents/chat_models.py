@@ -318,8 +318,7 @@ class MessageScore(BaseModel):
 
 
 class ResponseBody(BaseModel):
-    """The message the agent sends this turn. At least one of ``message``
-    or ``voice_summary`` must be non-empty."""
+    """The message the agent sends this turn. ``message`` must be non-empty."""
 
     target_message_id: str = Field(
         description="Id of the message being answered — must have scored >= 5.",
@@ -332,28 +331,15 @@ class ResponseBody(BaseModel):
         default=None,
         description="The reply text — prose only, never schema fields or JSON.",
     )
-    voice_summary: str | None = Field(
-        default=None,
-        description="Short spoken TTS digest, few sentences max. Only when the user asked for voice this turn or it clearly lands better spoken. Default None.",
-    )
-    voice_instruction: str | None = Field(
-        default=None,
-        description="TTS tone/pace direction; only meaningful with voice_summary.",
-    )
     not_cs_topic_brief_answer: bool = Field(
         default=False,
         description="True for non-CS topics (caps reply at 2 sentences); False for coding questions, which get real depth.",
     )
 
     @model_validator(mode="after")
-    def _require_message_or_voice(self) -> "ResponseBody":
-        if not (self.message and self.message.strip()) and not (
-            self.voice_summary and self.voice_summary.strip()
-        ):
-            raise ValueError(
-                "ResponseBody requires at least one of `message` or "
-                "`voice_summary` to be a non-empty string."
-            )
+    def _require_message(self) -> "ResponseBody":
+        if not (self.message and self.message.strip()):
+            raise ValueError("ResponseBody requires `message` to be a non-empty string.")
         return self
 
 
@@ -441,11 +427,6 @@ class TurnDecision(BaseModel):
                     "A non-English prompting message's English redirect "
                     "must be no longer than 240 characters."
                 )
-            if self.response.voice_summary is not None:
-                raise ValueError(
-                    "A non-English prompting message's English redirect "
-                    "must be text-only."
-                )
         return self
 
 
@@ -498,10 +479,6 @@ class WriterBrief(BaseModel):
             "as findings. Usually empty."
         ),
     )
-    send_voice: bool = Field(
-        default=False,
-        description="True ONLY when the user explicitly asked for a voice message.",
-    )
     reply_directly: bool = Field(
         default=False,
         description=(
@@ -527,17 +504,6 @@ class WriterBrief(BaseModel):
             raise ValueError(
                 "WriterBrief requires at least one of `message_summaries`, "
                 "`search_findings`, or `questions` to be non-empty."
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _non_english_is_text_only(self) -> "WriterBrief":
-        # Parity with TurnDecision's "English redirect must be text-only" rule:
-        # a non-English turn is only ever a text redirect, never a voice reply.
-        if self.response_language != "english" and self.send_voice:
-            raise ValueError(
-                "A non-English turn must be text-only — `send_voice` may not "
-                "be True when `response_language` is not `english`."
             )
         return self
 
@@ -599,18 +565,10 @@ class BriefingDecision(BaseModel):
 
 
 class WriterOutput(BaseModel):
-    """The WRITER's structured output: the final Discord message text and an
-    optional spoken digest."""
+    """The WRITER's structured output: the final Discord message text."""
 
     message: str = Field(
         description="The reply text — prose only, never schema fields or JSON.",
-    )
-    voice_summary: str | None = Field(
-        default=None,
-        description=(
-            "Short spoken TTS digest, few sentences max. Only when the user "
-            "asked for voice this turn. Default None."
-        ),
     )
 
     @model_validator(mode="after")

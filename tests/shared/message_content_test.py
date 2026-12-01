@@ -813,8 +813,6 @@ def turn_decision_dump() -> dict:
             target_message_id="1",
             reply_directly=True,
             message="you said x, so",
-            voice_summary="you said x",
-            voice_instruction="warmly",
         ),
         continue_watching=True,
         notes="they like x",
@@ -834,12 +832,21 @@ class TestRedactTurnDecision:
         response = redacted["response"]
         assert response["target_message_id"] == "1"
         assert response["reply_directly"] is True
-        for key in ("message", "voice_summary", "voice_instruction"):
-            assert response[key] == MESSAGE_CONTENT_PLACEHOLDER
+        assert response["message"] == MESSAGE_CONTENT_PLACEHOLDER
+
+    def test_a_stored_decision_with_voice_text_still_loses_it(self):
+        # The chatbot no longer sends voice, but rows written while it did keep
+        # their voice_summary/voice_instruction until they are redacted.
+        stored = turn_decision_dump()
+        stored["response"]["voice_summary"] = "you said x"
+        stored["response"]["voice_instruction"] = "warmly"
+        response = redact_turn_decision(stored)["response"]
+        assert response["voice_summary"] == MESSAGE_CONTENT_PLACEHOLDER
+        assert response["voice_instruction"] == MESSAGE_CONTENT_PLACEHOLDER
 
     def test_no_text_survives_anywhere(self):
         redacted = str(redact_turn_decision(turn_decision_dump()))
-        for text in ("they asked x", "what they talked about", "you said x", "warmly"):
+        for text in ("they asked x", "what they talked about", "you said x"):
             assert text not in redacted
 
     def test_the_serialised_shape_has_not_drifted(self):
@@ -858,8 +865,6 @@ class TestRedactTurnDecision:
             "target_message_id",
             "reply_directly",
             "message",
-            "voice_summary",
-            "voice_instruction",
             "not_cs_topic_brief_answer",
         }
 

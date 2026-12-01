@@ -128,23 +128,87 @@ Setup reuses a piece that already exists instead of making a second one:
 - a showcase tag of the same name is reused, so a jam whose tags already exist
   launches without making any.
 
-The bot needs these permissions:
+### Bot permissions
 
-- Manage Channels and Manage Roles, for setup and for giving the role;
-- Create Private Threads, for team threads;
-- Manage Threads, to put the jam's tags on members' showcase posts (the tags
-  are moderator-only), to remove a team thread that could not be finished,
-  and to lock a team thread once its last member has left or submissions
-  have closed;
-- Read Message History in the showcase forum, to find posts it missed and to
-  count reactions;
-- Mention @everyone, @here and All Roles, to ping the `Jammer` role, which
-  members cannot mention themselves.
+The bot needs these permissions. A bot with Administrator has all of them.
+
+| Where | Permission | Used for |
+|---|---|---|
+| Server | Manage Channels | Setup makes the category and the jam channels. |
+| Server | Manage Roles | Setup makes the `Jammer` role, and `/jam subscribe` gives it. |
+| `#jam-news` | View Channel | Jam messages are posted here. |
+| `#jam-news` | Send Messages | Jam messages are posted here. |
+| `#jam-news` | Mention @everyone, @here and All Roles | A jam message pings the `Jammer` role, which members cannot mention. |
+| `#jam-chat` | View Channel | Jam messages and team threads. |
+| `#jam-chat` | Send Messages | Jam messages are posted here. |
+| `#jam-chat` | Mention @everyone, @here and All Roles | A jam message pings the `Jammer` role. |
+| `#jam-chat` | Create Private Threads | `/jam team` makes a private thread for each team. |
+| `#jam-chat` | Send Messages in Threads | The bot adds members to a team thread and posts notices in it. |
+| `#jam-chat` | Manage Threads | The bot locks a team thread when submissions close or its last member leaves, and removes one that could not be finished. |
+| Showcase forum | View Channel | The bot reads the entries. |
+| Showcase forum | Manage Channels | The launch adds the jam's two tags to the forum. |
+| Showcase forum | Manage Threads | The bot puts the jam's tags on each entry (the tags are moderator-only). |
+| Showcase forum | Read Message History | The bot finds entries it missed and counts reactions. |
+| Showcase forum | Manage Permissions | The launch opens the forum for new posts (see "The showcase forum between jams"). |
+| Showcase forum | Create Posts | The same step: Discord lets the bot change only a permission it has itself. |
+
+The bot's own role must also be above the `Jammer` role in the server's role
+list, or Discord refuses to give the role. This holds for a bot with
+Administrator too.
 
 Without Manage Threads, entries go untagged. Without the mention permission,
 jam news posts but pings nobody. Neither shows an error in Discord.
 
+**Checking them.** "Bot permissions" on the Code Jams list page has a "Check
+permissions" button. It reads the server's roles and channels from Discord
+and shows each row of the table as OK or Missing, and each Missing row says
+what to change in Discord. The check changes nothing in Discord, and the page
+makes it only when the button is pressed.
+
+- The bot's permissions are worked out as Discord does: the `@everyone`
+  role's and the bot's roles' permissions, then in each channel the
+  `@everyone` overwrite, the overwrites of the bot's roles, and the overwrite
+  for the bot itself. A category's settings do not count for a channel in it.
+- A channel that does not exist yet is checked against the bot's server
+  permissions, and the page says so. Check again after setup.
+- "Create Posts" in the showcase forum is also Missing when the bot has it
+  only through the forum's own settings and the forum does not give the bot
+  "Manage Permissions" by name. Allowing both for the bot's role on the forum
+  fixes it.
+- If Discord cannot be read, the section shows the reason and the rest of the
+  page works as usual.
+
+The table is `NEEDS` in `smarter_dev/web/jams/permission_check.py`; a test
+keeps the two the same.
+
 One jam is open at a time, and the next jam reuses the same channels and role.
+
+### The showcase forum between jams
+
+To stop new showcase posts while no jam is running, deny `@everyone` "Create
+Posts" on the showcase forum. Leave "Send Messages in Threads and Posts"
+alone, so members can still reply to the entries that are there.
+
+The launch opens the forum again. As its last step, once the tags exist, it
+takes that one deny off `@everyone` in the showcase forum. The permission
+becomes neutral, not allowed, so the server's roles decide as they do in any
+channel. Nothing else changes: replies, the other permissions of `@everyone`
+and every other role's or member's settings stay as they are. A forum that is
+not closed is left alone.
+
+It is a launch step like the others. If Discord refuses, the reason is kept
+on the jam's page, the launch message is held, and the launch is tried again
+a minute later. "Finish setup" opens the forum too, but only while the jam is
+taking entries: from its start until submissions close.
+
+For this the bot needs Manage Permissions in the showcase forum. Discord also
+lets a bot change only a permission the bot itself has in that channel, and
+the deny on `@everyone` takes "Create Posts" from the bot as well. So give
+the bot's own role (or the bot member) "Create Posts" and "Manage
+Permissions" on the showcase forum. A bot with Administrator needs neither.
+
+The forum is not closed again when submissions close; an administrator does
+that by hand.
 
 Deploys: the web app and the bot do not restart at the same moment. A bot
 that cannot reach the launch step (an older web app, an error, a timeout)

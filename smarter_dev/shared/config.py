@@ -91,7 +91,7 @@ class Settings(BaseSettings):
 
     # Discord Voice Messages
     voice_tts_model: str = Field(
-        default="gemini-2.5-flash-preview-tts",
+        default="gemini-3.8-flash-tts",
         description="Gemini TTS model for Discord voice messages",
     )
     voice_tts_voice: str = Field(
