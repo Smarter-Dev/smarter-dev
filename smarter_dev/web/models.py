@@ -6655,6 +6655,17 @@ class Jam(Base):
     )
     launch_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # When the showcase forum was closed for new posts after this jam's
+    # submissions closed, or found already closed. ``None`` while that is
+    # still to do; cleared if the jam takes entries again.
+    showcase_closed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When closing it was last tried. A failed try is made again later.
+    showcase_close_tried_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     created_by: Mapped[str] = mapped_column(String(100), nullable=False)
 
     messages: Mapped[list["JamMessage"]] = relationship(

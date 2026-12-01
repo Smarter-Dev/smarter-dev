@@ -22,8 +22,10 @@ import httpx
 from smarter_dev.web.discord_admin_client import DiscordAdminError
 from smarter_dev.web.discord_admin_client import DiscordGuildDetail
 from smarter_dev.web.discord_admin_client import DiscordRole
+from smarter_dev.web.jams.discord_setup import CATEGORY_NAME
 from smarter_dev.web.jams.discord_setup import CHANNEL_NAMES
 from smarter_dev.web.jams.discord_setup import ROLE_NAME
+from smarter_dev.web.jams.discord_setup import is_kind_type
 from smarter_dev.web.models import JAM_CHANNEL_COLUMNS
 from smarter_dev.web.models import JamDiscordSetup
 
@@ -46,6 +48,7 @@ SEND_MESSAGES_IN_THREADS = 1 << 38
 
 _ALL = (1 << 64) - 1
 _ROLE_OVERWRITE, _MEMBER_OVERWRITE = 0, 1
+_CATEGORY = 4
 
 SERVER = "server"
 _SERVER_LABEL = "Server"
@@ -66,8 +69,10 @@ class Need:
     bit: int
     name: str
     why: str
-    # The launch changes this permission for @everyone in the channel, and
-    # Discord lets a bot change only a permission it holds itself.
+    # The jam code changes this permission for @everyone in the channel and
+    # does nothing else with it. The row is about whether Discord lets the
+    # bot make that change (see ``_can_change``), not about the bot having
+    # the permission in the channel.
     changed_at_launch: bool = False
 
 
@@ -128,8 +133,9 @@ NEEDS: tuple[Need, ...] = (
         "chat",
         MANAGE_THREADS,
         "Manage Threads",
-        "the bot locks a team thread when submissions close, and removes "
-        "one that could not be finished",
+        "the bot adds members to a team thread, which members cannot invite "
+        "to, locks it when submissions close, and removes one that could not "
+        "be finished",
     ),
     Need("showcase", VIEW_CHANNEL, "View Channel", "the bot reads the entries"),
     Need(
@@ -154,14 +160,16 @@ NEEDS: tuple[Need, ...] = (
         "showcase",
         MANAGE_ROLES,
         "Manage Permissions",
-        "the launch opens the forum for new posts",
+        "the launch opens the forum for new posts, and it is closed when "
+        "submissions close",
     ),
     Need(
         "showcase",
         SEND_MESSAGES,
         "Create Posts",
-        "the launch opens the forum for new posts, and Discord lets the bot "
-        "change only a permission it has itself",
+        "Discord lets the bot change this for @everyone only if the bot has "
+        "it in the server or the category, or the forum allows the bot "
+        "Manage Permissions by name",
         changed_at_launch=True,
     ),
 )
@@ -225,6 +233,88 @@ class PermissionReads(Protocol):
     async def get_guild_roles(self, guild_id: str) -> list[DiscordRole]: ...
     async def get_member_role_ids(self, guild_id: str, user_id: str) -> list[str]: ...
     async def get_guild_channel_objects(self, guild_id: str) -> list[dict]: ...
+
+
+@dataclass(frozen=True)
+class _Pieces:
+    """The role and the channels the jam uses, or that setup would pick up.
+
+    Setup keeps a stored id that is still there. Otherwise it reuses a
+    category, a channel or a role by name, by the rules of
+    ``discord_setup``; the check looks at the same ones, so it is right
+    before setup has stored anything.
+    """
+
+    role: DiscordRole | None
+    # The server has a role of the name that setup refuses to reuse.
+    role_refused: bool
+    category: dict | None
+    channels: dict[str, dict | None]
+    # The keys of the channels found by name and not by a stored id.
+    by_name: frozenset[str]
+
+    @property
+    def channels_made(self) -> bool:
+        """Setup has no category or channel left to make."""
+        return self.category is not None and all(
+            channel is not None for channel in self.channels.values()
+        )
+
+
+def _kind(channel: dict) -> int:
+    return int(channel.get("type") or 0)
+
+
+def _find_pieces(facts: GuildFacts, setup: JamDiscordSetup) -> _Pieces:
+    role = next((r for r in facts.roles if r.id == setup.role_id), None)
+    role_refused = False
+    if role is None:
+        same_name = [r for r in facts.roles if r.name.lower() == ROLE_NAME.lower()]
+        role = next(
+            (r for r in same_name if not r.managed and r.permissions == 0), None
+        )
+        role_refused = role is None and bool(same_name)
+
+    categories = [c for c in facts.channels if _kind(c) == _CATEGORY]
+    category = next(
+        (c for c in categories if str(c.get("id")) == str(setup.category_id or "")),
+        None,
+    ) or next(
+        (
+            c
+            for c in categories
+            if str(c.get("name") or "").lower() == CATEGORY_NAME.lower()
+        ),
+        None,
+    )
+
+    channels: dict[str, dict | None] = {}
+    by_name: set[str] = set()
+    for key in JAM_CHANNEL_COLUMNS:
+        stored = str(setup.channel_id_for(key) or "")
+        found = next(
+            (
+                c
+                for c in facts.channels
+                if stored and str(c.get("id")) == stored and is_kind_type(_kind(c), key)
+            ),
+            None,
+        )
+        if found is None and category is not None:
+            found = next(
+                (
+                    c
+                    for c in facts.channels
+                    if c.get("name") == CHANNEL_NAMES[key]
+                    and is_kind_type(_kind(c), key)
+                    and str(c.get("parent_id") or "") == str(category.get("id"))
+                ),
+                None,
+            )
+            if found is not None:
+                by_name.add(key)
+        channels[key] = found
+    return _Pieces(role, role_refused, category, channels, frozenset(by_name))
 
 
 def _is_owner(facts: GuildFacts) -> bool:
@@ -298,29 +388,71 @@ def _server_fix(name: str) -> str:
     return f"In Server Settings, Roles, turn on {name} for the bot's role."
 
 
-def _channel_fix(label: str, name: str) -> str:
+def _denied_to_the_bot_itself(facts: GuildFacts, channel: dict, bit: int) -> bool:
+    """Whether the channel's entry for the bot member denies ``bit``."""
+    denied = _overwrites(channel, _MEMBER_OVERWRITE).get(facts.bot_user_id, (0, 0))[1]
+    return bool(denied & bit)
+
+
+def _channel_fix(
+    label: str,
+    name: str,
+    facts: GuildFacts | None = None,
+    channel: dict | None = None,
+    bit: int = 0,
+) -> str:
+    """What to change in the channel's settings to give the bot ``name``.
+
+    The entry for the bot itself is applied last, so while it denies the
+    permission nothing done for the bot's role helps.
+    """
+    if (
+        facts is not None
+        and channel is not None
+        and _denied_to_the_bot_itself(facts, channel, bit)
+    ):
+        return (
+            f"In {label}, the entry for the bot itself denies {name}. "
+            "Allow it there, or remove that entry."
+        )
     return f"In {label}, allow {name} for the bot's role."
 
 
-def _server_group(facts: GuildFacts, setup: JamDiscordSetup) -> Group:
+def _server_group(facts: GuildFacts, pieces: _Pieces) -> Group:
     permissions = server_permissions(facts)
     group = Group(label=_SERVER_LABEL)
     for need in NEEDS:
         if need.place != SERVER:
             continue
         ok = bool(permissions & need.bit)
+        why = need.why
+        if not ok and need.bit == MANAGE_CHANNELS and pieces.channels_made:
+            # The server-wide permission is only for making the pieces.
+            ok = True
+            why = (
+                f"{why}. They all exist, so the bot does not need this now; "
+                "it would to make one again"
+            )
         group.lines.append(
-            Line(need.name, need.why, ok, "" if ok else _server_fix(need.name))
+            Line(need.name, why, ok, "" if ok else _server_fix(need.name))
         )
-    group.lines.append(_role_order_line(facts, setup))
+    group.lines.append(_role_order_line(facts, pieces))
     return group
 
 
-def _role_order_line(facts: GuildFacts, setup: JamDiscordSetup) -> Line:
+def _role_order_line(facts: GuildFacts, pieces: _Pieces) -> Line:
     """The bot can give a role only if its own highest role is above it."""
     name = f"Bot's role above {ROLE_NAME}"
     why = f"/jam subscribe gives the {ROLE_NAME} role"
-    role = next((r for r in facts.roles if r.id == setup.role_id), None)
+    role = pieces.role
+    if pieces.role_refused:
+        return Line(
+            name,
+            why,
+            False,
+            f"The server has a {ROLE_NAME} role that grants permissions, which "
+            "setup will not use. Rename that role or clear its permissions.",
+        )
     if role is None:
         return Line(
             name,
@@ -340,10 +472,24 @@ def _role_order_line(facts: GuildFacts, setup: JamDiscordSetup) -> Line:
     return Line(name, why, ok, fix)
 
 
-def _channel_group(
-    facts: GuildFacts, key: str, channel: dict | None, by_id: dict[str, dict]
-) -> Group:
+def _mention_not_needed(need: Need, pieces: _Pieces) -> bool:
+    """Anyone may mention a mentionable role; the permission is for the rest."""
+    return (
+        need.bit == MENTION_EVERYONE
+        and pieces.role is not None
+        and pieces.role.mentionable
+    )
+
+
+_MENTIONABLE_WHY = (
+    f". The {ROLE_NAME} role is set so anyone can mention it, so the bot does "
+    "not need this now"
+)
+
+
+def _channel_group(facts: GuildFacts, key: str, pieces: _Pieces) -> Group:
     """The rows for one jam channel, or for the channel setup will make."""
+    channel = pieces.channels[key]
     if channel is None:
         # A channel setup makes gets the server's permissions, plus what
         # setup grants the bot by name, which is only what the bot has here.
@@ -355,67 +501,88 @@ def _channel_group(
             "permissions are shown. Check again after setup.",
         )
         for need in NEEDS:
-            if need.place == key:
-                ok = bool(permissions & need.bit)
-                group.lines.append(
-                    Line(need.name, need.why, ok, "" if ok else _server_fix(need.name))
-                )
+            if need.place != key:
+                continue
+            ok = bool(permissions & need.bit)
+            why = need.why
+            if not ok and _mention_not_needed(need, pieces):
+                ok, why = True, why + _MENTIONABLE_WHY
+            group.lines.append(
+                Line(need.name, why, ok, "" if ok else _server_fix(need.name))
+            )
         return group
 
     label = f"#{channel.get('name')}"
     permissions = channel_permissions(facts, channel)
     can_view = bool(permissions & VIEW_CHANNEL)
     group = Group(label=label)
+    if key in pieces.by_name:
+        group.note = (
+            "Setup has not stored this channel yet. It will use this one, "
+            "which has the name and sits in the jam category."
+        )
     for need in NEEDS:
         if need.place != key:
             continue
-        ok = bool(permissions & need.bit)
-        fix = "" if ok else _channel_fix(label, need.name)
+        why = need.why
+        if need.changed_at_launch:
+            ok = _can_change(facts, channel, need.bit, pieces.category)
+            fix = "" if ok else _change_fix(label, need.name)
+        else:
+            ok = bool(permissions & need.bit)
+            fix = "" if ok else _channel_fix(label, need.name, facts, channel, need.bit)
+            if not ok and _mention_not_needed(need, pieces):
+                ok, fix, why = True, "", why + _MENTIONABLE_WHY
         if ok and not can_view:
             # Without View Channel the bot can do nothing in the channel.
-            ok, fix = False, _channel_fix(label, "View Channel")
-        if (
-            ok
-            and need.changed_at_launch
-            and not _can_change(facts, channel, need.bit, by_id)
-        ):
             ok = False
-            fix = _channel_fix(label, f"Manage Permissions and {need.name}")
-        group.lines.append(Line(need.name, need.why, ok, fix))
+            fix = _channel_fix(label, "View Channel", facts, channel, VIEW_CHANNEL)
+        group.lines.append(Line(need.name, why, ok, fix))
     return group
 
 
+def _change_fix(label: str, name: str) -> str:
+    return (
+        f"In Server Settings, Roles, turn on Send Messages (it is {name} in a "
+        f"forum) for the bot's role, or in {label} add the bot's role and "
+        "allow it Manage Permissions."
+    )
+
+
 def _can_change(
-    facts: GuildFacts, channel: dict, bit: int, by_id: dict[str, dict]
+    facts: GuildFacts, channel: dict, bit: int, category: dict | None
 ) -> bool:
     """Whether Discord lets the bot change ``bit`` in the channel's overwrites.
 
     Discord's rule for editing an overwrite: the bot may change only a
     permission it has in the server or in the channel's category, unless the
-    channel gives the bot Manage Permissions by name. The caller has already
-    checked that the bot has the permission in the channel itself.
+    channel gives the bot Manage Permissions by name. What the channel's own
+    overwrites do to ``bit`` does not count, so a forum that denies
+    @everyone "Create Posts" can still be opened by a bot that has Send
+    Messages in the server. Manage Permissions in the channel is its own row.
     """
-    if server_permissions(facts) == _ALL:
+    above = server_permissions(facts)
+    if above == _ALL:
         return True
     if _has_own_overwrite(facts, channel, MANAGE_ROLES):
         return True
-    parent = by_id.get(str(channel.get("parent_id") or ""))
-    above = (
-        channel_permissions(facts, parent)
-        if parent is not None
-        else server_permissions(facts)
+    parent_id = str(channel.get("parent_id") or "")
+    parent = next(
+        (c for c in facts.channels if parent_id and str(c.get("id")) == parent_id),
+        None,
     )
+    if parent is not None:
+        above |= channel_permissions(facts, parent)
     return bool(above & bit)
 
 
 def check_permissions(facts: GuildFacts, setup: JamDiscordSetup) -> PermissionReport:
     """Compare what the bot has with :data:`NEEDS`."""
-    by_id = {str(channel.get("id")): channel for channel in facts.channels}
+    pieces = _find_pieces(facts, setup)
     report = PermissionReport(administrator=server_permissions(facts) == _ALL)
-    report.groups.append(_server_group(facts, setup))
+    report.groups.append(_server_group(facts, pieces))
     for key in JAM_CHANNEL_COLUMNS:
-        channel = by_id.get(str(setup.channel_id_for(key) or ""))
-        report.groups.append(_channel_group(facts, key, channel, by_id))
+        report.groups.append(_channel_group(facts, key, pieces))
     return report
 
 

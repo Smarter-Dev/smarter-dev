@@ -1,13 +1,17 @@
-"""Idle compaction of the embedded proactive history (#89).
+"""Idle compaction of the embedded proactive history (#89, #532).
 
-A guild history unwritten for ``AGENT_VERBATIM_IDLE_WINDOW`` (2 hours)
-becomes its memory note alone, with no verbatim message.
+A guild history unwritten for ``PROACTIVE_IDLE_WINDOW`` (55 minutes) becomes
+its memory note alone, with no verbatim message, when the fold pays; one whose
+oldest verbatim message nears 24 hours folds whatever it costs and however
+recently it was written.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC
+from datetime import datetime
 from types import SimpleNamespace
 
 import fakeredis.aioredis
@@ -23,13 +27,18 @@ from smarter_dev.bot.privacy.purge import privacy_lock_key
 from smarter_dev.bot.proactive.agent import KimiAgentRunner
 from smarter_dev.bot.proactive.agent import is_summary_only
 from smarter_dev.bot.proactive.agent import memory_note_pair
+from smarter_dev.bot.proactive.history_store import AGE_INDEX_KEY
 from smarter_dev.bot.proactive.history_store import IDLE_INDEX_KEY
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
 from smarter_dev.bot.services import chat_memory
+from smarter_dev.shared.retention_policy import AGENT_VERBATIM_AGE_FOLD_AT
 from smarter_dev.shared.retention_policy import AGENT_VERBATIM_IDLE_WINDOW
+from smarter_dev.shared.retention_policy import AGENT_VERBATIM_MAX_AGE
+from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 
 GUILD = 2
-IDLE = AGENT_VERBATIM_IDLE_WINDOW.total_seconds()
+IDLE = PROACTIVE_IDLE_WINDOW.total_seconds()
+AGE_FOLD = AGENT_VERBATIM_AGE_FOLD_AT.total_seconds()
 VERBATIM = "my cat Miso is sick"
 
 
@@ -37,6 +46,17 @@ def verbatim_wake() -> list:
     return [
         ModelRequest(parts=[UserPromptPart(f"[id=1] A·kai (uid=11): {VERBATIM}")]),
         ModelResponse(parts=[TextPart("told kai to see a vet")]),
+    ]
+
+
+def verbatim_wake_aged(seconds_ago: float) -> list:
+    """The same wake, as if its messages entered ``seconds_ago``."""
+    at = datetime.fromtimestamp(time.time() - seconds_ago, UTC)
+    return [
+        ModelRequest(
+            parts=[UserPromptPart(f"[id=1] A·kai (uid=11): {VERBATIM}", timestamp=at)]
+        ),
+        ModelResponse(parts=[TextPart("told kai to see a vet")], timestamp=at),
     ]
 
 
@@ -66,6 +86,9 @@ class Setup:
             lambda model, system_prompt: SimpleNamespace(),
         )
         self.summaries: list[list] = []
+        # Most tests fold a one-wake history, too small to pay; the rule has
+        # its own tests below.
+        monkeypatch.setattr(proactive, "fold_pays_estimated", lambda *_a, **_k: True)
 
         async def summarize(messages) -> str:
             self.summaries.append(list(messages))
@@ -90,7 +113,7 @@ def dumped(history) -> str:
     return ModelMessagesTypeAdapter.dump_json(history).decode()
 
 
-async def test_idle_history_is_folded_to_summary_only_at_two_hours(setup):
+async def test_idle_history_is_folded_to_summary_only_at_the_idle_window(setup):
     await setup.store.write_guild(GUILD, verbatim_wake())
     await setup.backdate(IDLE + 1)
 
@@ -297,12 +320,15 @@ async def test_runner_under_the_limit_stores_nothing_early():
     assert stored == []
 
 
-def test_chat_memory_keys_share_the_proactive_idle_window():
+def test_chat_memory_keys_keep_the_two_hour_idle_window():
+    # The chat agent's window is its own (#532): the proactive agent's moved
+    # to the 1-hour cache's, which the chat agent's turns do not share.
     seconds = int(AGENT_VERBATIM_IDLE_WINDOW.total_seconds())
     assert chat_memory.TOPIC_TTL_SECONDS == seconds == 7200
     assert chat_memory.NOTES_TTL_SECONDS == seconds
     assert chat_memory.HISTORY_TTL_SECONDS == seconds
     assert chat_memory.TOPIC_STALE_AFTER == AGENT_VERBATIM_IDLE_WINDOW
+    assert chat_memory.CHAT_MEMORY_MAX_AGE_SECONDS == 24 * 3600
 
 
 async def _legacy_world(redis):
@@ -385,7 +411,7 @@ async def test_a_purge_with_no_legacy_keys_left_completes():
 
 async def test_a_purge_rewrite_keeps_the_idle_clock():
     # Idle for a minute short of the window, then purged: the rest of the
-    # history must still fold on time, not 2 hours after the purge.
+    # history must still fold on time, not a full window after the purge.
     from tests.bot.privacy_purge_test import GUILD as PURGE_GUILD
     from tests.bot.privacy_purge_test import _command
     from tests.bot.privacy_purge_test import _consume_once
@@ -434,3 +460,279 @@ async def test_an_unreadable_history_inside_the_window_is_kept(setup):
 
     assert await proactive.compact_idle_histories(setup.runtime) == {}
     assert await setup.store.read_guild_raw(GUILD) == b"{bad"
+
+
+# -- the fold rule (#532) --
+
+
+async def test_a_fold_that_costs_more_than_it_saves_is_skipped(setup, monkeypatch):
+    from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
+
+    monkeypatch.setattr(proactive, "fold_pays_estimated", fold_pays_estimated)
+    await setup.store.write_guild(GUILD, verbatim_wake())  # far too small
+    await setup.backdate(IDLE + 1)
+    before = await setup.store.read_guild_raw(GUILD)
+
+    outcomes = await proactive.compact_idle_histories(setup.runtime)
+
+    assert outcomes == {GUILD: "fold skipped: costs more than it saves"}
+    assert setup.summaries == []
+    assert await setup.store.read_guild_raw(GUILD) == before
+    # No retry every minute: the idle entry is dropped until the next write.
+    assert await setup.redis.zscore(IDLE_INDEX_KEY, str(GUILD)) is None
+    assert await setup.redis.zscore(AGE_INDEX_KEY, str(GUILD)) is not None
+
+
+async def test_a_big_enough_idle_history_is_folded_by_the_real_rule(
+    setup, monkeypatch
+):
+    from smarter_dev.bot.proactive.fold_cost import break_even_estimated_tokens
+    from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
+
+    monkeypatch.setattr(proactive, "fold_pays_estimated", fold_pays_estimated)
+    big = verbatim_wake()
+    estimate = break_even_estimated_tokens(warm=False)
+    monkeypatch.setattr(proactive, "estimated_history_tokens", lambda _h: estimate)
+    await setup.store.write_guild(GUILD, big)
+    await setup.backdate(IDLE + 1)
+
+    assert await proactive.compact_idle_histories(setup.runtime) == {GUILD: "folded"}
+
+
+@pytest.mark.parametrize(
+    "estimate, folds",
+    [
+        (7_744, False),  # one under the break-even for an estimate
+        (7_745, True),
+        # The true break-even (6,041) is cleared by the estimate but not by the
+        # estimate at the worst measured bias: a real history this size could be
+        # below break-even, so it is not folded.
+        (6_041 + 500, False),
+    ],
+)
+async def test_the_cold_gate_prices_the_estimate_at_the_lowest_measured_ratio(
+    setup, monkeypatch, estimate, folds
+):
+    from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
+
+    monkeypatch.setattr(proactive, "fold_pays_estimated", fold_pays_estimated)
+    monkeypatch.setattr(proactive, "estimated_history_tokens", lambda _h: estimate)
+    await setup.store.write_guild(GUILD, verbatim_wake())
+    await setup.backdate(IDLE + 1)
+
+    outcomes = await proactive.compact_idle_histories(setup.runtime)
+
+    assert outcomes == (
+        {GUILD: "folded"}
+        if folds
+        else {GUILD: "fold skipped: costs more than it saves"}
+    )
+
+
+def test_the_bot_and_the_worker_price_a_fold_the_same():
+    """The worker (proactive-agent ``fold_cost.py``) prices the same warm table.
+
+    The cold tables differ on purpose (the module's docstring says why): the
+    worker's cold fold carries the tools and instructions and is sent with no
+    cache breakpoints, so it breaks even at 13,419 tokens (its test pins that);
+    this fold carries neither and breaks even at 6,041.
+    """
+    from smarter_dev.bot.proactive.fold_cost import break_even_tokens
+    from smarter_dev.bot.proactive.fold_cost import fold_pays
+
+    assert break_even_tokens(warm=True) == 3308
+    assert break_even_tokens(warm=False) == 6041
+    for tokens, warm, expected in (
+        (3307, True, False),
+        (3308, True, True),
+        (6040, False, False),
+        (6041, False, True),
+        (0, True, False),
+    ):
+        assert fold_pays(tokens, warm=warm) is expected
+
+
+def test_the_estimate_floor_and_its_break_evens_match_the_worker():
+    """proactive-agent ``test_fold_timing.py`` pins the same floor and the same
+    warm estimate break-even; the cold one here is this fold's own (7,745)."""
+    from smarter_dev.bot.proactive import fold_cost
+
+    assert fold_cost.ESTIMATE_RATIO_FLOOR == 0.78
+    assert fold_cost.break_even_estimated_tokens(warm=True) == 4242
+    assert fold_cost.break_even_estimated_tokens(warm=False) == 7745
+    for tokens, warm, expected in (
+        (4241, True, False),
+        (4242, True, True),
+        (7744, False, False),
+        (7745, False, True),
+    ):
+        assert fold_cost.fold_pays_estimated(tokens, warm=warm) is expected
+    # Whatever the estimate's bias, down to the worst measured (real = 0.787 of
+    # it), a history the gate folds is one the true rule folds.
+    for warm in (True, False):
+        start = fold_cost.break_even_estimated_tokens(warm=warm)
+        for estimated in range(start, start + 2000):
+            assert fold_cost.fold_pays(int(estimated * 0.787), warm=warm)
+
+
+# -- the 24-hour cap (#532) --
+
+
+async def test_an_old_history_that_was_written_a_minute_ago_is_folded(setup):
+    # A busy guild: never idle, but its oldest message is past the bound.
+    await setup.store.write_guild(GUILD, verbatim_wake_aged(AGE_FOLD + 60))
+    assert await setup.redis.zscore(AGE_INDEX_KEY, str(GUILD)) is not None
+
+    outcomes = await proactive.compact_idle_histories(setup.runtime)
+
+    assert outcomes == {GUILD: "folded (aged)"}
+    stored = await setup.stored()
+    assert is_summary_only(stored)
+    assert VERBATIM not in dumped(stored)
+    assert await setup.redis.zscore(AGE_INDEX_KEY, str(GUILD)) is None
+
+
+async def test_a_history_inside_the_age_bound_is_untouched(setup):
+    # Negative control: a minute short of the bound, and not idle.
+    await setup.store.write_guild(GUILD, verbatim_wake_aged(AGE_FOLD - 60))
+    before = await setup.store.read_guild_raw(GUILD)
+
+    assert await proactive.compact_idle_histories(setup.runtime) == {}
+    assert setup.summaries == []
+    assert await setup.store.read_guild_raw(GUILD) == before
+
+
+async def test_the_age_bound_folds_even_when_the_fold_does_not_pay(
+    setup, monkeypatch
+):
+    monkeypatch.setattr(proactive, "fold_pays_estimated", lambda *_a, **_k: False)
+    await setup.store.write_guild(GUILD, verbatim_wake_aged(AGE_FOLD + 60))
+
+    assert await proactive.compact_idle_histories(setup.runtime) == {
+        GUILD: "folded (aged)"
+    }
+    assert VERBATIM not in dumped(await setup.stored())
+
+
+async def test_a_failed_summary_still_drops_the_verbatim_text(setup, monkeypatch):
+    # compaction_summarize's last resort is a fixed sentence, never the text.
+    async def truncated(_messages) -> str:
+        return "[Earlier history could not be summarized this wake and was dropped]"
+
+    monkeypatch.setattr(setup.runtime, "compaction_summarize", truncated)
+    await setup.store.write_guild(GUILD, verbatim_wake_aged(AGE_FOLD + 60))
+
+    await proactive.compact_idle_histories(setup.runtime)
+
+    stored = await setup.stored()
+    assert is_summary_only(stored)
+    assert VERBATIM not in dumped(stored)
+
+
+async def test_the_kept_tail_keeps_its_age(setup):
+    # A size compaction keeps 8 messages: their age counts from when they
+    # entered, not from the compaction, and the note pair is not verbatim.
+    old = verbatim_wake_aged(AGE_FOLD + 60)
+    await setup.store.write_guild(GUILD, [*memory_note_pair("earlier"), *old])
+
+    assert await setup.store.guild_age(GUILD) == pytest.approx(
+        time.time() - AGE_FOLD - 60, abs=5
+    )
+    assert await proactive.compact_idle_histories(setup.runtime) == {
+        GUILD: "folded (aged)"
+    }
+
+
+async def test_the_clock_survives_a_restart_and_an_index_loss(setup):
+    # The age lives in the messages: with the index gone, the startup pass
+    # reads it back from what is stored.
+    await setup.store.write_guild(GUILD, verbatim_wake_aged(AGE_FOLD + 60))
+    await setup.redis.delete(AGE_INDEX_KEY)
+
+    assert await setup.store.index_guild_ages() == 1
+    assert await proactive.compact_idle_histories(setup.runtime) == {
+        GUILD: "folded (aged)"
+    }
+
+
+async def test_a_note_alone_has_no_age(setup):
+    await setup.store.write_guild(GUILD, memory_note_pair("only a note"))
+
+    assert await setup.store.guild_age(GUILD) is None
+
+
+async def test_the_index_is_not_trusted_over_the_stored_history(setup):
+    # A stale index entry (the history was purged to something newer) does
+    # not fold a history whose messages are young.
+    await setup.store.write_guild(GUILD, verbatim_wake())
+    await setup.store.set_age(GUILD, time.time() - AGE_FOLD - 3600)
+
+    assert await proactive.compact_idle_histories(setup.runtime) == {
+        GUILD: "written since"
+    }
+    assert VERBATIM in dumped(await setup.stored())
+    assert await setup.store.guild_age(GUILD) > time.time() - 60
+
+
+def test_the_note_prefix_matches_the_agents():
+    from smarter_dev.bot.proactive.agent import MEMORY_NOTE_PREFIX
+    from smarter_dev.bot.proactive.history_store import NOTE_PREFIX
+
+    assert MEMORY_NOTE_PREFIX.startswith(NOTE_PREFIX)
+
+
+def test_the_age_bound_leaves_margin_before_24_hours():
+    assert AGENT_VERBATIM_AGE_FOLD_AT < AGENT_VERBATIM_MAX_AGE
+    assert AGENT_VERBATIM_MAX_AGE.total_seconds() - AGE_FOLD >= 60 * 30
+
+
+# -- the chat agent's 24-hour cap (#532) --
+
+
+async def test_chat_memory_never_outlives_24_hours_of_writes(setup):
+    memory = chat_memory.ChatMemory(setup.redis)
+    await memory.write_history(7, verbatim_wake())
+    await memory.write_notes(7, "notes")
+    await memory.write_topic(7, "topic")
+    # A fresh channel: the idle window applies.
+    assert 0 < await setup.redis.ttl("chat_agent:7:history") <= 7200
+
+    # The channel's clock has 90 minutes left: no write runs past it.
+    await setup.redis.pexpire("chat_agent:7:born", 90 * 60 * 1000)
+    await memory.write_history(7, verbatim_wake())
+    await memory.write_notes(7, "notes")
+    await memory.write_topic(7, "topic")
+    for key in ("history", "notes", "topic", "topic_ts"):
+        assert await setup.redis.ttl(f"chat_agent:7:{key}") <= 90 * 60
+
+    # 10 minutes left, written with the guarded (expected_raw) form too.
+    await setup.redis.pexpire("chat_agent:7:born", 10 * 60 * 1000)
+    raw = await setup.redis.get("chat_agent:7:history")
+    assert await memory.write_history(7, verbatim_wake(), expected_raw=raw)
+    assert await setup.redis.ttl("chat_agent:7:history") <= 10 * 60
+
+
+async def test_chat_memory_clock_starts_over_when_every_key_is_gone(setup):
+    memory = chat_memory.ChatMemory(setup.redis)
+    await memory.write_history(7, verbatim_wake())
+    await setup.redis.pexpire("chat_agent:7:born", 5000)
+    await memory.clear_history(7)
+    await memory.write_notes(7, "a")
+    await memory.clear_notes(7)
+
+    await memory.write_history(7, verbatim_wake())  # a new conversation
+
+    assert await setup.redis.ttl("chat_agent:7:history") > 3600
+    assert await setup.redis.ttl("chat_agent:7:born") > 23 * 3600
+
+
+async def test_a_purge_rewrite_keeps_the_chat_cap(setup):
+    memory = chat_memory.ChatMemory(setup.redis)
+    await memory.write_history(7, verbatim_wake())
+    await setup.redis.pexpire("chat_agent:7:born", 30 * 60 * 1000)
+    await memory.write_history(7, verbatim_wake())
+    raw = await memory.read_history_raw(7)
+
+    assert await memory.replace_history_if_unchanged(7, raw, verbatim_wake())
+
+    assert await setup.redis.ttl("chat_agent:7:history") <= 30 * 60

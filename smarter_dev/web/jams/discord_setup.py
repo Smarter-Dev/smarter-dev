@@ -54,6 +54,7 @@ _ROLE_OVERWRITE, _MEMBER_OVERWRITE = 0, 1
 
 _AUDIT_REASON = "Code jam setup from the admin panel"
 _OPEN_REASON = "A code jam is taking entries"
+_CLOSE_REASON = "No code jam is taking entries"
 
 # What a Discord call can raise: a refusal from Discord, or no answer at all
 # (the client lets network failures through as httpx errors).
@@ -101,9 +102,14 @@ def _is_kind(channel: DiscordChannel, key: str) -> bool:
     An administrator may turn #jam-news into an Announcement channel; it is
     still the news channel.
     """
+    return is_kind_type(channel.type, key)
+
+
+def is_kind_type(channel_type: int, key: str) -> bool:
+    """Whether a channel of this Discord type can be the jam channel ``key``."""
     if key == "news":
-        return channel.type in (_TEXT, _NEWS)
-    return channel.type == _CHANNEL_TYPES[key]
+        return channel_type in (_TEXT, _NEWS)
+    return channel_type == _CHANNEL_TYPES[key]
 
 
 def _why(exc: Exception, permission: str) -> str:
@@ -122,6 +128,20 @@ def _why(exc: Exception, permission: str) -> str:
     if status is None:
         return "Discord could not be reached"
     return f"Discord refused the request (HTTP {status})"
+
+
+def _why_not_written(exc: Exception, by_hand: str) -> str:
+    """Why the showcase forum's @everyone overwrite could not be changed.
+
+    Discord lets a bot change only a permission it holds in the channel, so
+    the bot must be able to create posts in the forum itself. When that is
+    what is wrong, the reason also says what an administrator can do in
+    Discord instead (``by_hand``).
+    """
+    reason = _why(exc, "Manage Permissions and Create Posts")
+    if getattr(exc, "status_code", None) != 403:
+        return reason
+    return f"{reason} in that forum. An administrator can also {by_hand} by hand"
 
 
 async def run_jam_setup(
@@ -457,9 +477,63 @@ async def _open_showcase(
     try:
         await client.set_channel_overwrite(forum_id, opened, reason=_OPEN_REASON)
     except DISCORD_ERRORS as exc:
-        # Discord lets a bot change only a permission it holds in the
-        # channel, so the bot must be able to create posts there itself.
-        needs = "Manage Permissions and Create Posts"
-        report.errors.append(f"{label}: {_why(exc, needs)} in that forum")
+        by_hand = 'remove the @everyone "Create Posts" deny there'
+        report.errors.append(f"{label}: {_why_not_written(exc, by_hand)}")
         return
     report.created.append("the showcase forum (opened for new posts)")
+
+
+@dataclass(frozen=True)
+class ShowcaseClose:
+    """What one try at closing the showcase forum did."""
+
+    # Whether the deny was written. False when the forum was already closed,
+    # when there is no forum, and when the try failed.
+    changed: bool = False
+    error: str | None = None
+
+
+async def close_showcase(
+    client: JamDiscordClient, setup: JamDiscordSetup
+) -> ShowcaseClose:
+    """Stop members starting posts in the showcase forum.
+
+    The opposite of :func:`_open_showcase`: @everyone is denied "Create
+    Posts", which in a forum is Send Messages. Nothing else changes. Replies
+    (Send Messages in Threads), every other permission of @everyone and every
+    other overwrite stay as they are. An @everyone overwrite that allows
+    Send Messages loses that allow, because Discord lets an allow win over a
+    deny in the same overwrite. A forum that is already closed is not written
+    to, and neither is one that no longer exists.
+    """
+    forum_id = setup.showcase_channel_id
+    if not forum_id:
+        return ShowcaseClose()
+    label = "Closing the showcase forum for new posts"
+    try:
+        overwrites = await client.get_channel_overwrites(forum_id)
+    except DISCORD_ERRORS as exc:
+        if getattr(exc, "status_code", None) == 404:
+            return ShowcaseClose()
+        return ShowcaseClose(error=f"{label}: {_why(exc, 'View Channels')}")
+    everyone = next(
+        (o for o in overwrites if str(o.get("id")) == str(setup.guild_id)), {}
+    )
+    allow = int(everyone.get("allow") or 0)
+    deny = int(everyone.get("deny") or 0)
+    if deny & _SEND_MESSAGES and not allow & _SEND_MESSAGES:
+        return ShowcaseClose()
+    closed = {
+        "id": str(setup.guild_id),
+        "type": _ROLE_OVERWRITE,
+        "allow": str(allow & ~_SEND_MESSAGES),
+        "deny": str(deny | _SEND_MESSAGES),
+    }
+    try:
+        await client.set_channel_overwrite(forum_id, closed, reason=_CLOSE_REASON)
+    except DISCORD_ERRORS as exc:
+        if getattr(exc, "status_code", None) == 404:
+            return ShowcaseClose()
+        by_hand = 'deny @everyone "Create Posts" there'
+        return ShowcaseClose(error=f"{label}: {_why_not_written(exc, by_hand)}")
+    return ShowcaseClose(changed=True)

@@ -45,7 +45,9 @@ What is deliberately *not* swept here:
 - ``research_sessions`` — the ``/scan`` query is an explicit command argument
   and the results are a user-facing artifact with its own lifecycle.
 - ``proactive_agent_histories`` — the proactive agent's working history, bounded
-  as ``docs/data-retention.md`` describes.
+  as ``docs/data-retention.md`` describes. Not on the 5-hour window, but not
+  left to the worker either: :func:`scrub_proactive_histories` rewrites a row
+  whose oldest verbatim message is 21 h 45 min old to its note pair.
 - Identity fields (user ids, usernames, display names) and Discord snowflakes.
   Those come from the members intent, not the message-content intent, and the
   audit trail is worthless without knowing who an action was about.
@@ -83,19 +85,24 @@ skipped, so re-running the sweep costs one indexed lookup per table.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, delete, exists, or_, select, update
+from sqlalchemy import case, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from smarter_dev.bot.proactive.history_store import _is_note_message
+from smarter_dev.bot.proactive.history_store import oldest_verbatim_at
 from smarter_dev.shared.message_content import MESSAGE_CONTENT_PLACEHOLDER
 from smarter_dev.shared.message_content import redact_trigger_context
 from smarter_dev.shared.retention_policy import MODERATION_TRANSCRIPT_MAX
 from smarter_dev.shared.retention_policy import OPERATIONAL_MAX
+from smarter_dev.shared.retention_policy import PROACTIVE_HISTORY_SCRUB_AT
 from smarter_dev.web.models import (
     CONTENT_RETENTION_WINDOW,
     ChatAgentCompactionEvent,
@@ -111,6 +118,7 @@ from smarter_dev.web.models import (
     ModerationMemberLock,
     ModerationOutbox,
     ModerationShadowDecision,
+    ProactiveAgentHistory,
     SpamRingIncident,
 )
 from smarter_dev.shared.message_content import redact_model_message_parts
@@ -675,6 +683,92 @@ async def redact_bot_words(
 # rows outright (``unowned_memory_notes``, ``spam_ring_incidents``) is named for
 # what it removes. Ordered as they run; the name is what shows up in the sweep
 # log and in the operator-facing summary.
+def proactive_history_checksum(history: list) -> str:
+    """The checksum the proactive worker stores with a history.
+
+    A copy of ``proactive_agent.history.history_checksum`` (sha256 of the
+    canonical JSON: sorted keys, compact separators, no ASCII escaping). The
+    worker refuses a recovery row whose checksum does not match, so a row this
+    sweep rewrites must carry the worker's own number; ``tests/web/
+    test_retention.py`` pins a history the worker produced to the hex the
+    worker's repo pins for the same file.
+    """
+    canonical = json.dumps(
+        history, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _note_pair(history: list) -> list:
+    """The memory note and its acknowledgement at the head of a history, which
+    are the agent's own summary rather than anyone's words; ``[]`` if none."""
+    if (
+        len(history) >= 2
+        and _is_note_message(history[0])
+        and isinstance(history[1], dict)
+        and history[1].get("kind") == "response"
+    ):
+        return history[:2]
+    return []
+
+
+async def scrub_proactive_histories(session: AsyncSession, now: datetime) -> int:
+    """Rewrite a guild's recovery history to its note once it is too old.
+
+    The proactive worker folds a history to its memory note when the oldest
+    verbatim message is :data:`AGENT_VERBATIM_AGE_FOLD_AT` old, but the worker
+    can only fold what it holds in Redis. A row in ``proactive_agent_histories``
+    that it did not fold (it was down, or the write after a fold failed) would
+    otherwise stay verbatim until a wake reloads it. This keeps the 24-hour
+    cap on the Postgres copy without the worker: a row whose oldest verbatim
+    message is :data:`PROACTIVE_HISTORY_SCRUB_AT` old keeps only its leading
+    note pair (no model call: the failed-summary path does the same), with the
+    checksum recomputed and the revision bumped by one.
+
+    One revision up is deliberate. The worker's next save (at the revision it
+    holds) is refused by Postgres, and the refusal deletes the worker's Redis
+    history only when it is *below* the row's revision, which it is not: Redis
+    keeps its live history and the save after that lands. A bigger jump would
+    make the worker drop Redis and reload this note over a live conversation.
+    The update is conditional on the revision it read, so a worker flush or a
+    privacy purge that lands first wins and this row is looked at again next
+    hour. Rows with no verbatim message (or none dated) are left alone.
+    """
+    cutoff = now - PROACTIVE_HISTORY_SCRUB_AT
+    scrubbed = 0
+    rows = (
+        await session.execute(
+            select(
+                ProactiveAgentHistory.guild_id,
+                ProactiveAgentHistory.revision,
+                ProactiveAgentHistory.history,
+            )
+        )
+    ).all()
+    for guild_id, revision, history in rows:
+        if not isinstance(history, list):
+            continue
+        oldest = oldest_verbatim_at(history)
+        if oldest is None or oldest > cutoff.timestamp():
+            continue
+        kept = _note_pair(history)
+        result = await session.execute(
+            update(ProactiveAgentHistory)
+            .where(
+                ProactiveAgentHistory.guild_id == guild_id,
+                ProactiveAgentHistory.revision == revision,
+            )
+            .values(
+                history=kept,
+                checksum=proactive_history_checksum(kept),
+                revision=revision + 1,
+                updated_at=func.now(),
+            )
+        )
+        scrubbed += result.rowcount or 0
+    return scrubbed
+
+
 SCRUBBERS: dict[str, Any] = {
     "help_conversations": scrub_help_conversations,
     "chat_agent_turns": scrub_chat_agent_turns,
@@ -709,6 +803,13 @@ async def run_retention_sweep(
     cutoff = cutoff_for(now)
     result = SweepResult(cutoff=cutoff)
 
+    # First: the 24-hour cap on the proactive history's recovery copy is the
+    # one scrub whose lateness the privacy notice counts, so nothing that can
+    # run long goes ahead of it.
+    result.counts["proactive_agent_histories"] = await scrub_proactive_histories(
+        session, now
+    )
+    await session.commit()
     result.counts["bot's own words, any age"] = await redact_bot_words(
         session, cutoff, now
     )

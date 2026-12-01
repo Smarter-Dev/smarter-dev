@@ -11,6 +11,8 @@ import pytest
 
 from smarter_dev.web.jams.discord_setup import CATEGORY_NAME
 from smarter_dev.web.jams.discord_setup import FORUM_TAG_LIMIT
+from smarter_dev.web.jams.discord_setup import ShowcaseClose
+from smarter_dev.web.jams.discord_setup import close_showcase
 from smarter_dev.web.jams.discord_setup import run_jam_setup
 from smarter_dev.web.models import JamDiscordSetup
 from tests.web.jam_helpers import BOT_USER
@@ -488,7 +490,14 @@ async def test_the_forum_stays_closed_while_another_piece_is_failing():
             "the bot needs the Manage Permissions and Create Posts permissions "
             "in that forum",
         ),
+        (
+            "set_channel_overwrite",
+            403,
+            'An administrator can also remove the @everyone "Create Posts" deny '
+            "there by hand",
+        ),
         ("set_channel_overwrite", 429, "rate limiting"),
+        ("set_channel_overwrite", None, "could not be reached"),
         ("get_channel_overwrites", 403, "View Channels"),
         ("get_channel_overwrites", None, "could not be reached"),
     ],
@@ -502,6 +511,10 @@ async def test_a_forum_that_cannot_be_opened_is_an_error(method, status, said):
     [error] = report.errors
     assert error.startswith("Opening the showcase forum for new posts: ")
     assert said in error
+    # Only a missing permission is about the forum and has a way round it.
+    by_hand = method == "set_channel_overwrite" and status == 403
+    assert ("in that forum" in error) is by_hand
+    assert ("by hand" in error) is by_hand
     assert discord.overwrites[setup.showcase_channel_id] == [_everyone(0, _SEND)]
 
 
@@ -513,3 +526,107 @@ async def test_opening_twice_writes_once():
 
     assert report.ok and report.created == []
     assert len(discord.created("set_channel_overwrite")) == 1
+
+
+# -- closing the showcase forum ------------------------------------------------
+
+
+async def test_an_open_showcase_forum_is_closed_for_new_posts():
+    other = {"id": "77", "type": 0, "allow": str(_SEND), "deny": "0"}
+    discord, setup, _ = await _ready(_everyone(_ADD_REACTIONS, _SEND_IN_THREADS), other)
+
+    result = await close_showcase(discord, setup)
+
+    assert result == ShowcaseClose(changed=True)
+    # Only the Send Messages deny is added; the reply deny and the allow are
+    # kept, and the other role's overwrite is not written.
+    [(_, channel_id, written, reason)] = discord.created("set_channel_overwrite")
+    assert channel_id == setup.showcase_channel_id
+    assert written == _everyone(_ADD_REACTIONS, _SEND | _SEND_IN_THREADS)
+    assert reason
+    assert other in discord.overwrites[setup.showcase_channel_id]
+
+
+async def test_a_forum_with_no_everyone_overwrite_gets_one_with_only_the_deny():
+    other = {"id": "77", "type": 0, "allow": "0", "deny": "0"}
+    discord, setup, _ = await _ready(other)
+
+    result = await close_showcase(discord, setup)
+
+    assert result.changed
+    assert discord.overwrites[setup.showcase_channel_id] == [other, _everyone(0, _SEND)]
+
+
+async def test_closing_takes_away_an_allow_that_would_win_over_the_deny():
+    discord, setup, _ = await _ready(_everyone(_SEND | _ADD_REACTIONS, 0))
+
+    result = await close_showcase(discord, setup)
+
+    assert result.changed
+    assert discord.overwrites[setup.showcase_channel_id] == [
+        _everyone(_ADD_REACTIONS, _SEND)
+    ]
+
+
+async def test_a_forum_that_is_already_closed_is_not_written_to():
+    discord, setup, _ = await _ready(_everyone(0, _SEND | _SEND_IN_THREADS))
+
+    result = await close_showcase(discord, setup)
+
+    assert result == ShowcaseClose()
+    assert discord.calls == []
+
+
+async def test_closing_then_opening_leaves_the_overwrite_as_it_was():
+    before = _everyone(_ADD_REACTIONS, _SEND_IN_THREADS)
+    discord, setup, jam = await _ready(before)
+
+    assert (await close_showcase(discord, setup)).changed
+    assert (await run_jam_setup(discord, setup, jam, open_showcase=True)).ok
+
+    assert discord.overwrites[setup.showcase_channel_id] == [before]
+
+
+async def test_nothing_is_asked_of_discord_without_a_showcase_forum():
+    discord, setup = FakeDiscord(), _empty_setup()
+
+    assert await close_showcase(discord, setup) == ShowcaseClose()
+    assert discord.calls == []
+
+
+@pytest.mark.parametrize("method", ["get_channel_overwrites", "set_channel_overwrite"])
+async def test_a_forum_deleted_in_discord_is_nothing_to_close(method):
+    discord, setup, _ = await _ready()
+    discord.fail[method] = discord_error(404)
+
+    assert await close_showcase(discord, setup) == ShowcaseClose()
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "said"),
+    [
+        (
+            "set_channel_overwrite",
+            403,
+            "the bot needs the Manage Permissions and Create Posts permissions "
+            'in that forum. An administrator can also deny @everyone "Create '
+            'Posts" there by hand',
+        ),
+        ("set_channel_overwrite", 429, "rate limiting"),
+        ("set_channel_overwrite", 500, "HTTP 500"),
+        ("get_channel_overwrites", 403, "View Channels"),
+        ("get_channel_overwrites", None, "could not be reached"),
+    ],
+)
+async def test_a_forum_that_cannot_be_closed_says_why(method, status, said):
+    discord, setup, _ = await _ready(_everyone(0, 0))
+    discord.fail[method] = discord_error(status)
+
+    result = await close_showcase(discord, setup)
+
+    assert not result.changed
+    assert result.error.startswith("Closing the showcase forum for new posts: ")
+    assert said in result.error
+    by_hand = method == "set_channel_overwrite" and status == 403
+    assert ("in that forum" in result.error) is by_hand
+    assert discord.overwrites[setup.showcase_channel_id] == [_everyone(0, 0)]

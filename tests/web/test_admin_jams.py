@@ -2284,11 +2284,12 @@ async def test_list_says_what_to_change_for_each_missing_permission(db_session):
     )
 
     report = response.context["permissions"]
-    assert report.missing == 3
-    assert "3 permissions missing." in html
+    # Create Posts is not one of them: the bot has Send Messages in the
+    # server, which is what Discord asks for to change it in the forum.
+    assert report.missing == 2
+    assert "2 permissions missing." in html
     assert "turn on Manage Roles for the bot&#39;s role." in html
     assert "In #jam-showcase, allow Manage Permissions for the bot&#39;s role." in html
-    assert "In #jam-showcase, allow Create Posts for the bot&#39;s role." in html
     assert discord.calls == []
 
 
