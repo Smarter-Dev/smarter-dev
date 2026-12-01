@@ -213,6 +213,26 @@ class TTSResult:
 _WAV_MIME_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"})
 
 
+def _l16_format(mime_type: str | None) -> dict[str, int]:
+    """Format fields carried by an ``audio/L16;rate=24000;channels=1`` mime type.
+
+    Returns only what the mime type states: ``sample_width`` 2 for L16 itself,
+    and ``sample_rate`` / ``channels`` when a positive integer parameter is
+    present. Anything else is left out so the configured value applies.
+    """
+    head, *params = (mime_type or "").split(";")
+    if head.strip().lower() != "audio/l16":
+        return {}
+    found = {"sample_width": 2}
+    for param in params:
+        key, _, value = param.partition("=")
+        field = {"rate": "sample_rate", "channels": "channels"}.get(key.strip().lower())
+        value = value.strip()
+        if field and value.isascii() and value.isdigit() and int(value) > 0:
+            found[field] = int(value)
+    return found
+
+
 def _is_wav(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
@@ -288,7 +308,8 @@ def generate_tts(
     # Raw PCM is what generate_content returned for 2.5 Flash TTS. Newer models
     # may return a WAV container instead (their Interactions API does by
     # default); wrapping that again would play the RIFF header as a click.
-    mime = (getattr(part.inline_data, "mime_type", None) or "").split(";")[0].strip().lower()
+    mime_raw = getattr(part.inline_data, "mime_type", None)
+    mime = (mime_raw or "").split(";")[0].strip().lower()
     if _is_wav(audio):
         pcm, rate, channels, width = _unwrap_wav(audio)
         return TTSResult(
@@ -296,7 +317,7 @@ def generate_tts(
         )
     if mime in _WAV_MIME_TYPES:
         raise ValueError(f"TTS reported {mime} but the audio has no WAV header")
-    return TTSResult(pcm=audio, usage=usage)
+    return TTSResult(pcm=audio, usage=usage, **_l16_format(mime_raw))
 
 
 def generate_tts_pcm(

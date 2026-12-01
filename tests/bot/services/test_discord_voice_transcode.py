@@ -153,7 +153,7 @@ def test_generate_tts_raw_pcm_is_passed_through_untouched(monkeypatch):
     result = discord_voice.generate_tts("hi", "m", "Kore")
 
     assert result.pcm == PCM
-    assert (result.sample_rate, result.channels, result.sample_width) == (None, None, None)
+    assert (result.sample_rate, result.channels, result.sample_width) == (24000, None, 2)
     assert (result.usage.tokens_input, result.usage.tokens_output) == (12, 250)
     assert result.audio_format(Settings()) == (24000, 1, 2)
 
@@ -238,3 +238,24 @@ async def test_synthesize_and_send_uses_the_wav_headers_own_format(monkeypatch):
     with wave.open(io.BytesIO(wav), "rb") as reader:
         assert reader.getframerate() == 16000
     assert sent[0]["duration"] == pytest.approx(1.0)  # 24 kHz would say 0.67 s
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "expected"),
+    [
+        ("audio/L16;codec=pcm;rate=16000", (16000, 1, 2)),
+        ("AUDIO/l16; Rate=48000; Channels=2", (48000, 2, 2)),
+        ("audio/L16", (24000, 1, 2)),  # no parameters: configured values
+        ("audio/L16;rate=abc;channels=0", (24000, 1, 2)),  # unusable: configured
+        (None, (24000, 1, 2)),
+    ],
+)
+def test_generate_tts_raw_pcm_takes_its_format_from_the_mime_type(
+    monkeypatch, mime_type, expected
+):
+    _fake_gemini(monkeypatch, PCM, mime_type)
+
+    result = discord_voice.generate_tts("hi", "m", "Kore")
+
+    assert result.pcm == PCM
+    assert result.audio_format(Settings()) == expected
