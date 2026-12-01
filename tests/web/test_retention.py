@@ -1299,8 +1299,9 @@ class TestDocumentedBehaviour:
         tick_minutes = PROACTIVE_IDLE_SWEEP_TICK.total_seconds() / 60
         assert window_minutes.is_integer() and tick_minutes.is_integer()
         assert (
-            f"at most {int(window_minutes)} minutes and one {int(tick_minutes)}-minute "
-            "tick after the last write"
+            f"at most {int(window_minutes)} minutes, one {int(tick_minutes)}-minute "
+            "tick, the fold's own model call (bounded at 2 minutes per model) and "
+            "the wait on a running wake or purge after the last write"
         ) in history_row
         assert f"not been written for {int(window_minutes)} minutes" in history_row
         assert not re.search(
@@ -1319,7 +1320,7 @@ class TestDocumentedBehaviour:
         history_row = table_row(retention_doc, "| Proactive agent history")
         assert states_hours(history_row, cap_hours)
         assert "21 hours old (`AGENT_VERBATIM_AGE_FOLD_AT`" in history_row
-        # The Postgres copy's backstop and the one stated exception.
+        # The Postgres copy's backstop and the two stated exceptions.
         assert "scrub_proactive_histories" in history_row
         assert "PROACTIVE_HISTORY_SCRUB_AT" in history_row
         assert "21 hours 45 minutes" in history_row
@@ -1330,6 +1331,8 @@ class TestDocumentedBehaviour:
             "while the worker is down" in history_row
         )
         assert "first sweep after it starts" in history_row
+        assert "There are two stated exceptions" in history_row
+        assert "missing two runs in a row" in history_row
         assert "in every case" not in history_row
         assert "AGENT_VERBATIM_MAX_AGE" in history_row
         assert "a failed summary still drops the verbatim text" in history_row

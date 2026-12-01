@@ -163,7 +163,7 @@ async def test_the_idle_fold_bills_its_note(wake, monkeypatch):
     history = long_history()
     # This test is about the bill, not the rule: a 24-message history is too
     # small to pay for a fold (#532).
-    monkeypatch.setattr(proactive, "fold_pays", lambda *_a, **_k: True)
+    monkeypatch.setattr(proactive, "fold_pays_estimated", lambda *_a, **_k: True)
 
     class Store:
         async def guild_idle_state(self, guild_id):

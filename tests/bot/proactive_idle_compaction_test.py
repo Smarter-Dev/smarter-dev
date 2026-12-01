@@ -88,7 +88,7 @@ class Setup:
         self.summaries: list[list] = []
         # Most tests fold a one-wake history, too small to pay; the rule has
         # its own tests below.
-        monkeypatch.setattr(proactive, "fold_pays", lambda *_a, **_k: True)
+        monkeypatch.setattr(proactive, "fold_pays_estimated", lambda *_a, **_k: True)
 
         async def summarize(messages) -> str:
             self.summaries.append(list(messages))
@@ -466,9 +466,9 @@ async def test_an_unreadable_history_inside_the_window_is_kept(setup):
 
 
 async def test_a_fold_that_costs_more_than_it_saves_is_skipped(setup, monkeypatch):
-    from smarter_dev.bot.proactive.fold_cost import fold_pays
+    from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
 
-    monkeypatch.setattr(proactive, "fold_pays", fold_pays)  # the real rule
+    monkeypatch.setattr(proactive, "fold_pays_estimated", fold_pays_estimated)
     await setup.store.write_guild(GUILD, verbatim_wake())  # far too small
     await setup.backdate(IDLE + 1)
     before = await setup.store.read_guild_raw(GUILD)
@@ -486,16 +486,47 @@ async def test_a_fold_that_costs_more_than_it_saves_is_skipped(setup, monkeypatc
 async def test_a_big_enough_idle_history_is_folded_by_the_real_rule(
     setup, monkeypatch
 ):
-    from smarter_dev.bot.proactive.fold_cost import break_even_tokens
-    from smarter_dev.bot.proactive.fold_cost import fold_pays
+    from smarter_dev.bot.proactive.fold_cost import break_even_estimated_tokens
+    from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
 
-    monkeypatch.setattr(proactive, "fold_pays", fold_pays)
-    big = verbatim_wake() * (break_even_tokens(warm=False) // 2)
-    monkeypatch.setattr(proactive, "estimated_history_tokens", lambda _h: len(big) * 8)
+    monkeypatch.setattr(proactive, "fold_pays_estimated", fold_pays_estimated)
+    big = verbatim_wake()
+    estimate = break_even_estimated_tokens(warm=False)
+    monkeypatch.setattr(proactive, "estimated_history_tokens", lambda _h: estimate)
     await setup.store.write_guild(GUILD, big)
     await setup.backdate(IDLE + 1)
 
     assert await proactive.compact_idle_histories(setup.runtime) == {GUILD: "folded"}
+
+
+@pytest.mark.parametrize(
+    "estimate, folds",
+    [
+        (7_744, False),  # one under the break-even for an estimate
+        (7_745, True),
+        # The true break-even (6,041) is cleared by the estimate but not by the
+        # estimate at the worst measured bias: a real history this size could be
+        # below break-even, so it is not folded.
+        (6_041 + 500, False),
+    ],
+)
+async def test_the_cold_gate_prices_the_estimate_at_the_lowest_measured_ratio(
+    setup, monkeypatch, estimate, folds
+):
+    from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
+
+    monkeypatch.setattr(proactive, "fold_pays_estimated", fold_pays_estimated)
+    monkeypatch.setattr(proactive, "estimated_history_tokens", lambda _h: estimate)
+    await setup.store.write_guild(GUILD, verbatim_wake())
+    await setup.backdate(IDLE + 1)
+
+    outcomes = await proactive.compact_idle_histories(setup.runtime)
+
+    assert outcomes == (
+        {GUILD: "folded"}
+        if folds
+        else {GUILD: "fold skipped: costs more than it saves"}
+    )
 
 
 def test_the_bot_and_the_worker_price_a_fold_the_same():
@@ -503,22 +534,45 @@ def test_the_bot_and_the_worker_price_a_fold_the_same():
 
     The cold tables differ on purpose (the module's docstring says why): the
     worker's cold fold carries the tools and instructions and is sent with no
-    cache breakpoints, so it breaks even at 12,286 tokens (its test pins that);
+    cache breakpoints, so it breaks even at 13,419 tokens (its test pins that);
     this fold carries neither and breaks even at 6,041.
     """
     from smarter_dev.bot.proactive.fold_cost import break_even_tokens
     from smarter_dev.bot.proactive.fold_cost import fold_pays
 
-    assert break_even_tokens(warm=True) == 3279
+    assert break_even_tokens(warm=True) == 3308
     assert break_even_tokens(warm=False) == 6041
     for tokens, warm, expected in (
-        (3278, True, False),
-        (3279, True, True),
+        (3307, True, False),
+        (3308, True, True),
         (6040, False, False),
         (6041, False, True),
         (0, True, False),
     ):
         assert fold_pays(tokens, warm=warm) is expected
+
+
+def test_the_estimate_floor_and_its_break_evens_match_the_worker():
+    """proactive-agent ``test_fold_timing.py`` pins the same floor and the same
+    warm estimate break-even; the cold one here is this fold's own (7,745)."""
+    from smarter_dev.bot.proactive import fold_cost
+
+    assert fold_cost.ESTIMATE_RATIO_FLOOR == 0.78
+    assert fold_cost.break_even_estimated_tokens(warm=True) == 4242
+    assert fold_cost.break_even_estimated_tokens(warm=False) == 7745
+    for tokens, warm, expected in (
+        (4241, True, False),
+        (4242, True, True),
+        (7744, False, False),
+        (7745, False, True),
+    ):
+        assert fold_cost.fold_pays_estimated(tokens, warm=warm) is expected
+    # Whatever the estimate's bias, down to the worst measured (real = 0.787 of
+    # it), a history the gate folds is one the true rule folds.
+    for warm in (True, False):
+        start = fold_cost.break_even_estimated_tokens(warm=warm)
+        for estimated in range(start, start + 2000):
+            assert fold_cost.fold_pays(int(estimated * 0.787), warm=warm)
 
 
 # -- the 24-hour cap (#532) --
@@ -551,7 +605,7 @@ async def test_a_history_inside_the_age_bound_is_untouched(setup):
 async def test_the_age_bound_folds_even_when_the_fold_does_not_pay(
     setup, monkeypatch
 ):
-    monkeypatch.setattr(proactive, "fold_pays", lambda *_a, **_k: False)
+    monkeypatch.setattr(proactive, "fold_pays_estimated", lambda *_a, **_k: False)
     await setup.store.write_guild(GUILD, verbatim_wake_aged(AGE_FOLD + 60))
 
     assert await proactive.compact_idle_histories(setup.runtime) == {

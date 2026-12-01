@@ -80,7 +80,7 @@ from smarter_dev.bot.proactive.contracts import ControlCommand
 from smarter_dev.bot.proactive.contracts import NotificationEnvelope
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
-from smarter_dev.bot.proactive.fold_cost import fold_pays
+from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
 from smarter_dev.bot.proactive.history_store import HistoryUnreadable
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
 from smarter_dev.bot.proactive.history_store import oldest_verbatim_at
@@ -2139,7 +2139,8 @@ async def _compact_idle_guild(
     finishes first), and only if it is still due once the lock is held. A
     freshly compacted history drops its kept tail without a model call; any
     other is folded whole by the agent's own model. An idle fold that would
-    cost more than it saves (``fold_pays``) is skipped, and the history
+    cost more than it saves (``fold_pays_estimated``, which allows for the
+    size estimate running high) is skipped, and the history
     stays verbatim until the age bound folds it, whatever it costs. A
     summary that fails still drops the verbatim text (``compaction_summarize``
     falls back to a skim, then to truncation).
@@ -2199,7 +2200,7 @@ async def _compact_idle_guild(
         else:
             # The bot's fold is a request of the cold shape: it does not
             # share a wake's cache, so it is priced as cold.
-            if not aged and not fold_pays(
+            if not aged and not fold_pays_estimated(
                 estimated_history_tokens(history), warm=False
             ):
                 await store.forget_idle(guild_id)

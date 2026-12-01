@@ -19,8 +19,8 @@ The fold pays when saving > cost. Warm, that is
     H > (write + output * (N + T) / N) / (write - read) * N
         + (read * S + write * P) / (write - read)
 
-which is a threshold on H alone: about 3.3k tokens warm and 6.0k cold, with
-the sizes below. Only the history's size is looked at: the
+which is a threshold on H alone: 3,308 tokens warm and 6,041 cold, with the
+sizes below. Only the history's size is looked at: the
 saving of later wakes reading a shorter prefix, and of a size compaction that
 does not come, are left out, so the rule errs towards keeping history.
 
@@ -30,7 +30,7 @@ proactive-agent worker carries a copy of this module
 (``proactive_agent/fold_cost.py``). The warm half is the same in both, and a
 test in each repo pins the same warm sizes to the same answer. The cold half
 differs on purpose, and each repo's test pins its own number (here 6,041; the
-worker's is 12,286):
+worker's is 13,419):
 
 - The worker's fold is the wake's own request (same tools, same instructions)
   plus the compaction prompt. When the cache is gone it is sent with no cache
@@ -52,12 +52,16 @@ OUTPUT_PRICE = 20.0
 CACHE_READ_PRICE = 0.20
 CACHE_WRITE_PRICE = 8.0
 
-# Measured on real runs of the wake-shaped fold (task #532, 6 runs on Opus 5.5):
-# tokens in the tools and instructions ahead of the history (7.1k cache-read at
-# the head of every wake), the compaction prompt (the 780-850 tokens the fold
-# newly writes), and what the fold outputs: 480-714 tokens, of which the note
-# is 350-450 and the rest thinking.
-PREFIX_TOKENS = 7_065
+# Measured on real runs of the wake-shaped fold (task #532, Opus 5.5):
+# tokens in the tools and instructions ahead of the history, the compaction
+# prompt (the 780-850 tokens the fold newly writes), and what the fold outputs:
+# 480-766 tokens, of which the note is 350-450 and the rest thinking.
+# PREFIX_TOKENS: live wakes before #526 read 7,065 tokens from the cache ahead
+# of the history. #526 (the member-stance section and its tools) grew that
+# prefix by 1,133 tokens, measured in one pod as the same cold request, no
+# history, with the pre-#526 source (6,292) and the merged source (7,425);
+# 7,065 + 1,133 = 8,198. Re-measure when the system prompt or the tools change.
+PREFIX_TOKENS = 8_198
 PROMPT_TOKENS = 820
 NOTE_TOKENS = 450
 THINKING_TOKENS = 250
@@ -91,6 +95,48 @@ def break_even_tokens(*, warm: bool) -> int:
     while low < high:
         middle = (low + high) // 2
         if fold_pays(middle, warm=warm):
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
+# The gate sees an estimate (``estimated_history_tokens``: serialised bytes
+# // 4), not the history's real size H, and the estimate runs HIGH: the real H
+# is 0.820-0.905 of it in the nine samples below, and the reviewer of #532
+# (#538) measured it up to 27% high (real / estimate = 0.787). A high estimate
+# is the direction that loses money: a true H below the break-even is read as
+# above it and folds. So the gate prices the estimate times this floor, the
+# lowest real / estimated ratio seen, rounded down to cover the 27%.
+# An estimate that ran low would only delay a fold, which costs nothing.
+# The worker's copy of this module carries the same constant and the samples:
+#   samples (real H = request input minus the same pod's prefix and prompt,
+#   at the same S; no sample ran low):
+#     3 cold wake-shaped folds, Opus 5.5, 54 messages: estimate 13,503 /
+#       14,410 / 13,304 against real 11,617 / 13,022 / 11,272 (0.860, 0.904,
+#       0.847; the same real H on the pre-#526 and the merged prompt)
+#     6 wakes then folds (shape run, 10 and 30 wakes): estimate 10,887 /
+#       11,929 / 10,870 / 32,344 / 31,759 / 31,461 against real 9,025 /
+#       10,548 / 8,912 / 29,021 / 27,632 / 27,142 (0.829, 0.884, 0.820,
+#       0.897, 0.870, 0.863)
+# The forced fold at the age bound (``compact_idle_histories``) does not look
+# at price at all.
+ESTIMATE_RATIO_FLOOR = 0.78
+
+
+def fold_pays_estimated(estimated_tokens: int, *, warm: bool) -> bool:
+    """``fold_pays`` for an estimated size: the real size is taken to be the
+    estimate times ``ESTIMATE_RATIO_FLOOR``, so a fold the estimate's bias
+    could make a loss is skipped."""
+    return fold_pays(int(estimated_tokens * ESTIMATE_RATIO_FLOOR), warm=warm)
+
+
+def break_even_estimated_tokens(*, warm: bool) -> int:
+    """The smallest estimate the gate folds at."""
+    low, high = 0, 10_000_000
+    while low < high:
+        middle = (low + high) // 2
+        if fold_pays_estimated(middle, warm=warm):
             high = middle
         else:
             low = middle + 1
