@@ -698,10 +698,11 @@ CHRISTMAS = {
     "dev": PRIMARY_CYAN,
     "icon_brain_scale": 0.67,
     "icon_brain_dy": 0,
-    # the brim is tilted, so covering both of the glyph's top corners takes a
-    # slightly wider hat nudged right (banner placement is dx=0, scale=1.0)
-    "icon_hat_dx": 4,
-    "icon_hat_scale": 1.12,
+    # the hat is worn off to the right: the tilted brim covers the glyph's top
+    # right corner and the top edge up to it, and stops short of the top-left
+    # corner (banner placement is dx=0, scale=1.0)
+    "icon_hat_dx": 13,
+    "icon_hat_scale": 0.9,
     "icon_trace_alpha": 0.85,
 }
 
