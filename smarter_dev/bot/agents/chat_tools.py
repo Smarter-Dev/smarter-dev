@@ -22,6 +22,7 @@ import httpx
 import pydantic_monty as monty
 from pydantic_ai import RunContext
 
+from smarter_dev.bot.agents.image_generator import ImageGenerationError
 from smarter_dev.bot.agents.image_generator import (
     generate_image as generate_image_bytes,
 )
@@ -868,8 +869,11 @@ async def generate_image(ctx: RunContext[ChatDeps], prompt: str) -> str:
                 ).json()
             except Exception:  # noqa: BLE001
                 log_exception(logger, "generate_image: quota refund failed", level=logging.DEBUG)
+            # An ImageGenerationError's message is written to be relayed (it
+            # never quotes the prompt); any other exception is named only.
+            cause = str(e) if isinstance(e, ImageGenerationError) else type(e).__name__
             return (
-                f"Image generation failed ({type(e).__name__}); no image was "
+                f"Image generation failed ({cause}); no image was "
                 f"attached and the slot was refunded. {_format_remaining(reserved)}"
             )
 

@@ -52,12 +52,27 @@ Discord voice messages use Gemini TTS directly:
 | `VOICE_MAX_DURATION_SECONDS` | `30` | Target maximum spoken duration for voice responses |
 | `VOICE_OPUS_BITRATE` | `48k` | Opus bitrate for the Discord voice attachment |
 
+## Image generation
+
+The chat tool `generate_image` draws with OpenAI's Images API, using the
+`openai` credential:
+
+| Environment Variable | Default | Purpose |
+|----------------------|---------|---------|
+| `IMAGE_GENERATOR_MODEL` | `gpt-image-2.6-sunburst` | Image model for `generate_image` |
+
+Requests are 1536x1024, `quality: medium`, PNG, with `moderation` left at its
+default (`auto`). The key must be allowed to request images (the
+`api.model.images.request` scope on a restricted project key). Images are billed
+per output token ($30 per 1M); the bot does not record image generations in the
+usage ledger, only the prompt review that precedes each one.
+
 ## API keys
 
 `build_model_for` reads keys from the environment (and `.env` locally):
 
 ```bash
-OPENAI_API_KEY=your_openai_api_key        # OpenAI catalogue models
+OPENAI_API_KEY=your_openai_api_key        # OpenAI catalogue models and image generation
 GEMINI_API_KEY=your_gemini_api_key        # Gemini models and voice TTS
 ANTHROPIC_API_KEY=your_anthropic_api_key  # Claude models (CLAUDE_API_KEY also read)
 OPENROUTER_API_KEY=your_openrouter_key    # OpenRouter models
