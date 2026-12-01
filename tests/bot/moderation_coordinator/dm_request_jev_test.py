@@ -1,8 +1,8 @@
 """Jev decides whether a "DM me" post is unsolicited (#540, Zech's round 3).
 
-The text gate only picks candidates. Jev answers the question, in the request
-the ring or promotion check already sends, or in a request of its own when
-the other questions go to Haiku. Nothing here decides "solicited" in code:
+The text gate only picks candidates. Jev answers the question, always in a
+request of its own: the ring, promotion and scam requests are never changed
+by the DM rule. Nothing here decides "solicited" in code:
 the question is shown the replied-to message and the thread flag, and a
 model that honours them is scripted where a case needs one.
 """
@@ -20,7 +20,6 @@ from pydantic_ai.models.function import FunctionModel
 
 from smarter_dev.bot.moderation_coordinator import classifier as clf
 from smarter_dev.bot.moderation_coordinator import rules
-from smarter_dev.bot.moderation_coordinator.classifier import HAIKU
 from smarter_dev.bot.moderation_coordinator.classifier import HAIKU_LABELS
 from smarter_dev.bot.moderation_coordinator.classifier import JEV
 from smarter_dev.bot.moderation_coordinator.classifier import MAX_CONTEXT_LINE_CHARS
@@ -83,12 +82,12 @@ async def _holds() -> list[str]:
     ]
 
 
-# -- Jev answers it: in the request that is already being sent ----------------
+# -- Jev answers it: in a request of its own, whatever the other backend -----
 
 
 async def test_a_dm_request_the_ring_answers_no_to_is_removed_and_warned_on_one_jev_request():
     """The reviewer's case (#542): a new member's "looking for teammates for
-    the jam, DM me" starts a ring check on Jev. The DM question rides in that
+    the jam, DM me" starts a ring check on Jev. The DM question is a second
     request; the ring says no, the DM question says yes."""
     post = say(NEWCOMER, JAM_POST, NOW)
     h = harness(
@@ -97,7 +96,10 @@ async def test_a_dm_request_the_ring_answers_no_to_is_removed_and_warned_on_one_
 
     await h.judge(post)
 
-    assert [c["fields"] for c in h.calls.jev] == [["dm_request", "promotes_event"]]
+    assert [c["fields"] for c in h.calls.jev] == [
+        ["promotes_event"],
+        ["dm_request"],
+    ]
     assert h.calls.haiku == []
     assert post.message_id in h.deleted()
     assert await _warns() == [rules.DM_REQUEST_WARNING]
@@ -113,7 +115,7 @@ async def test_a_dm_request_jev_says_no_to_does_nothing():
 
     await h.judge(post)
 
-    assert h.calls.total == 1
+    assert h.calls.total == 2
     assert post.message_id not in h.deleted()
     assert await _warns() == [] and h.messenger.dms == []
 
@@ -132,8 +134,9 @@ async def test_an_unsure_yes_is_not_acted_on():
 
 async def test_the_ring_and_the_dm_question_both_yes_is_one_sanction_and_one_dm():
     """The ring's timeout is the stronger sanction: the post is removed once,
-    the member is told once (the reason names both rules), and there is no
-    second, separate warning."""
+    the member is told once, and there is no second, separate warning. A
+    confident yes from the ring request cancels the DM request, so the reason
+    names the ring only."""
     post = say(NEWCOMER, JAM_POST, NOW)
     h = harness(
         _case_for([post], {EVENT_PROMOTION: (True, 0.95), DM_REQUEST: (True, 0.95)})
@@ -145,7 +148,8 @@ async def test_the_ring_and_the_dm_question_both_yes_is_one_sanction_and_one_dm(
     assert await _warns() == []
     assert h.port.count("timeout", NEWCOMER.id) == 1
     assert [user for user, _ in h.messenger.dms] == [NEWCOMER.id]
-    assert "asked members to DM the author" in h.messenger.dms[0][1]
+    assert "asked members to DM the author" not in h.messenger.dms[0][1]
+    assert "spam ring" in h.messenger.dms[0][1]
 
 
 async def test_the_rule_off_costs_no_request_and_adds_no_field():
@@ -163,7 +167,7 @@ async def test_the_rule_off_costs_no_request_and_adds_no_field():
     assert post.message_id not in h.deleted()
 
 
-async def test_the_dm_question_rides_in_the_promo_request():
+async def test_the_dm_question_is_its_own_request_beside_the_promo_one():
     posts = _two_channels(DANNIE, PROMO)
     h = harness(
         _case_for(
@@ -178,7 +182,8 @@ async def test_the_dm_question_rides_in_the_promo_request():
 
     assert [c["fields"] for c in h.calls.jev] == [
         ["dm_request"],
-        ["dm_request", "promotional_spam"],
+        ["promotional_spam"],
+        ["dm_request"],
     ]
     assert h.calls.haiku == []
 
@@ -231,8 +236,8 @@ def test_the_dm_question_is_never_a_haiku_label():
     off Jev."""
     assert DM_REQUEST not in HAIKU_LABELS
     assert choose_backend(frozenset({DM_REQUEST}), images=False) == JEV
-    assert choose_backend(frozenset({DM_REQUEST, EVENT_PROMOTION}), images=False) == JEV
-    assert choose_backend(frozenset({DM_REQUEST, SCAM}), images=False) == HAIKU
+    # Asked alone, it is Jev's whatever else is asked beside it elsewhere.
+    assert choose_backend(frozenset({DM_REQUEST}), images=True) == JEV
 
 
 async def test_a_scam_gate_post_asks_haiku_what_it_did_and_jev_the_dm_question():
@@ -443,7 +448,7 @@ async def test_a_shadow_policy_meters_both_requests_as_shadow(monkeypatch):
     assert seen == [clf.METER_OPERATION] * 2
 
 
-async def test_a_ring_post_is_one_metered_request(monkeypatch):
+async def test_a_ring_post_is_two_metered_requests(monkeypatch):
     seen = []
 
     @asynccontextmanager
@@ -453,7 +458,7 @@ async def test_a_ring_post_is_one_metered_request(monkeypatch):
 
     monkeypatch.setattr(clf, "metered", metered)
     await _evaluate(JAM_POST, {EVENT_PROMOTION: (False, 0.9), DM_REQUEST: (True, 0.95)})
-    assert len(seen) == 1
+    assert seen == [clf.ACTING_METER_OPERATION] * 2
 
 
 # -- Jev's own failures: unknown, nothing done ---------------------------------
@@ -811,3 +816,125 @@ def test_dm_context_alone_changes_nothing_when_the_question_is_not_asked():
         "ring_context": ("jammer: hi",),
     }
     assert _digest(**kw) == _digest(dm_context=("a reply to bob: hi",), **kw)
+
+
+def test_the_pinned_requests_are_unchanged_by_a_dm_context_on_the_request():
+    """The DM material is never read into a ring/promo request, even when the
+    request object carries it (the coordinator no longer sets it there)."""
+    ad = "Sonic Riders Tournament Edition is looking for modders! Dm me if interested"
+    dm = ("a reply to bob: hi", "posted in a channel")
+    assert (
+        _digest(
+            labels=frozenset({EVENT_PROMOTION}),
+            ring_ad=ad,
+            ring_context=("jammer: hi", "not a reply"),
+            dm_context=dm,
+        )
+        == RING_AD_ONLY
+    )
+    assert (
+        _digest(
+            labels=frozenset({PROMOTIONAL_SPAM}),
+            promo_context=("joined 3 days ago",),
+            dm_context=dm,
+        )
+        == PROMO_ONLY
+    )
+    assert (
+        _digest(
+            labels=frozenset({EVENT_PROMOTION, PROMOTIONAL_SPAM}),
+            ring_ad=ad,
+            ring_context=("jammer: hi",),
+            promo_context=("joined 3 days ago",),
+            dm_context=dm,
+        )
+        == RING_AND_PROMO
+    )
+
+
+def _requests_sent(monkeypatch):
+    """Every Jev request the coordinator builds, hashed whole, by its fields."""
+    seen: list[tuple[tuple[str, ...], str]] = []
+    real = jev_request  # the module's own import, never a spy on a spy
+
+    def spy(request):
+        built = real(request)
+        output, material, instructions, fields = built
+        blob = json.dumps(
+            [output.model_json_schema(), material, instructions, fields],
+            sort_keys=True,
+        )
+        seen.append(
+            (tuple(sorted(fields.values())), hashlib.sha256(blob.encode()).hexdigest())
+        )
+        return built
+
+    monkeypatch.setattr(clf, "jev_request", spy)
+    return seen
+
+
+async def _sent(monkeypatch, posts, answers, *, rule_on, member=NEWCOMER, **over):
+    seen = _requests_sent(monkeypatch)
+    case = _case_for(posts, answers, member=member, **over)
+    if not rule_on:
+        case = replace(case, policy=acting(policy(**over)))
+    await harness(case).judge(*posts)
+    return seen
+
+
+async def test_the_ring_request_is_byte_identical_with_the_dm_rule_on_and_a_gate_hit(
+    monkeypatch,
+):
+    post = say(NEWCOMER, JAM_POST, NOW)
+    answers = {EVENT_PROMOTION: (False, 0.9), DM_REQUEST: (False, 0.9)}
+    on = await _sent(monkeypatch, [post], answers, rule_on=True)
+    off = await _sent(monkeypatch, [post], answers, rule_on=False)
+
+    on_main = [r for r in on if "dm_request" not in r[0]]
+    assert on_main and on_main == off
+    assert [r[0] for r in on if "dm_request" in r[0]] == [("dm_request",)]
+
+
+async def test_the_promo_request_is_byte_identical_with_the_dm_rule_on_and_a_gate_hit(
+    monkeypatch,
+):
+    posts = _two_channels(DANNIE, PROMO)
+    answers = {PROMOTIONAL_SPAM: (False, 0.9), DM_REQUEST: (False, 0.9)}
+    on = await _sent(
+        monkeypatch, posts, answers, rule_on=True, member=DANNIE, ring=None
+    )
+    off = await _sent(
+        monkeypatch, posts, answers, rule_on=False, member=DANNIE, ring=None
+    )
+
+    on_main = [r for r in on if "dm_request" not in r[0]]
+    assert on_main and on_main == off
+    assert all(r[0] == ("dm_request",) for r in on if "dm_request" in r[0])
+
+
+async def test_no_request_but_the_dm_one_ever_carries_the_dm_question(monkeypatch):
+    seen = _requests_sent(monkeypatch)
+    post = say(NEWCOMER, SCAM_DM_POST, NOW)
+    h = harness(_case_for([post], {**SCAM_NO, DM_REQUEST: (False, 0.9)}))
+    await h.judge(post)
+
+    assert all(
+        fields == ("dm_request",) for fields, _ in seen if "dm_request" in fields
+    )
+    assert all("DM_MESSAGE" not in prompt for prompt in h.calls.haiku)
+
+
+async def test_the_dm_question_cannot_be_asked_beside_another():
+    import pytest
+
+    request = ClassifierRequest(
+        guild_id="1",
+        channel_id="2",
+        author_id="3",
+        labels=frozenset({DM_REQUEST, EVENT_PROMOTION}),
+        content="dm me",
+        dm_context=("not a reply", "posted in a channel"),
+    )
+    classifier = ModerationClassifier(budget=ClassifierBudget())
+    with pytest.raises(ValueError, match="request of its own"):
+        await classifier.classify(request)

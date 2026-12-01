@@ -791,11 +791,10 @@ def test_the_haiku_prompt_counts_the_summary_question_not_the_policy_line():
     assert summed.index(summary_line) < summed.index(classifier.PROMO_POLICY)
 
 
-async def test_the_dm_question_rides_in_the_promo_request_on_jev():
+async def test_the_dm_question_is_its_own_jev_request_beside_the_promo_one():
     """#540: "Message me on Instagram" passes the DM rule's text gate. Jev
-    answers the DM question, in the promotion request when there is one (and
-    in a request of its own for the first post, which has no promotion
-    question yet): nothing here goes to Haiku."""
+    answers the DM question in a request of its own, beside the promotion
+    request: nothing here goes to Haiku."""
     posts = _two_channels(DANNIE, PROMO)
     case = replace(
         _case(DANNIE, posts, FIRST, {PROMOTIONAL_SPAM: (True, 0.94)}),
@@ -807,7 +806,8 @@ async def test_the_dm_question_rides_in_the_promo_request_on_jev():
 
     assert [c["fields"] for c in h.calls.jev] == [
         ["dm_request"],
-        ["dm_request", "promotional_spam"],
+        ["promotional_spam"],
+        ["dm_request"],
     ]
     assert h.calls.haiku == []
     assert {p.message_id for p in posts} <= h.deleted()

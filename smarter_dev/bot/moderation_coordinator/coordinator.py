@@ -209,6 +209,7 @@ class Coordinator:
 
         Both are asked at once, the first charged first: with budget for one
         request the scam check runs and the DM answer is unknown. The DM
+        question is always its own Jev request, never part of the first. The DM
         request never delays or changes what the first one decides: when the
         first one already has a confident yes (the action is on its way, and
         a warning is the lesser sanction), the DM request is dropped without
@@ -859,33 +860,22 @@ class Coordinator:
             labels |= ring_pending.labels
         dm_request = None
         if dm_review is not None:
-            ring_only = policy.document.classifier.ring_only_backend
-            if (
-                labels
-                and ring_only != HAIKU
-                and choose_backend(
-                    frozenset(labels), images=bool(facts.images), ring_only=ring_only
-                )
-                == HAIKU
-            ):
-                # The other questions go to Haiku (scam, abuse, an image, the
-                # ban's intent check), whose request stays what it is. Jev
-                # answers the DM question, in a request of its own, metered
-                # and budgeted like any other.
-                dm_request = ClassifierRequest(
-                    guild_id=facts.guild_id,
-                    channel_id=facts.channel_id,
-                    author_id=facts.author_id,
-                    labels=dm_review.labels,
-                    content=facts.content,
-                    acting=policy.acting,
-                    limits=budget_limits(policy),
-                    deadline=deadline if policy.revision is not None else None,
-                    ring_only_backend=ring_only,
-                    dm_context=rules.dm_context(facts),
-                )
-            else:
-                labels |= dm_review.labels
+            # The DM question is always a Jev request of its own, carrying
+            # only that question: it is never added to a request another rule
+            # asks (the ring's and the promotion's stay what they are, and so
+            # does the Haiku one), whatever backend those go to. Metered and
+            # budgeted like any other.
+            dm_request = ClassifierRequest(
+                guild_id=facts.guild_id,
+                channel_id=facts.channel_id,
+                author_id=facts.author_id,
+                labels=dm_review.labels,
+                content=facts.content,
+                acting=policy.acting,
+                limits=budget_limits(policy),
+                deadline=deadline if policy.revision is not None else None,
+                dm_context=rules.dm_context(facts),
+            )
         # A Haiku request also describes the message, in case it is deleted
         # (#378): the description is free there, and copies share it.
         summarize = (
@@ -922,7 +912,6 @@ class Coordinator:
             deadline=deadline if policy.revision is not None else None,
             ring_only_backend=policy.document.classifier.ring_only_backend,
             summarize=summarize,
-            dm_context=rules.dm_context(facts) if dm_review is not None else (),
         )
         dm_result = None
         try:

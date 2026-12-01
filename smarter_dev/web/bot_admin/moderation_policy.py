@@ -117,9 +117,11 @@ RULE_HELP = {
     "classifier decides it is unsolicited or unwanted (it sees the message "
     "being replied to): removed, and the member is warned. The warning counts as a "
     "prior sanction: for 30 days a later confirmed scam is a 24 h timeout "
-    "rather than a warning, and for a day the member is high-risk. The check "
-    "shares each author's budget of 5 checks per 10 minutes and the server's "
-    "daily cap with the scam checks.",
+    "rather than a warning, and for a day the member is high-risk. Every "
+    "message the text gate picks costs one extra classifier request, on top "
+    "of any other check on it; it counts against the author's budget of 5 "
+    "checks per 10 minutes and the server's daily cap, shared with the scam "
+    "checks.",
 }
 SIGNAL_TITLES = {
     mp.SIGNAL_SCAM_LINK: "Scam link",

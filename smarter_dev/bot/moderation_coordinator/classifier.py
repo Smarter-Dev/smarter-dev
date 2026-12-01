@@ -8,17 +8,18 @@ one request on one backend (:func:`choose_backend`):
   cannot see images. It then answers every label, the ring's included, in one
   JSON reply, with the message's images (:func:`load_images`) in view.
 * **Jev** (``typesafe:jev-1.13.0``) when only the ring's validated yes/no
-  questions and the DM-request question are needed. The promotion question,
-  the participant questions and the DM question go in one request; with no
-  candidates and no DM question it is exactly the ring's own ad check.
+  questions are needed. The promotion question and the participant questions go
+  in one request; with no candidates it is exactly the ring's own ad check.
 
 Never Jev then Haiku for the same labels, and one request for the same
-revision, with two exceptions. When the other labels go to Haiku, the
-``dm_request`` question (Jev's, #540) is a second request of its own: the
-Haiku request is unchanged, and the coordinator asks both at once, charging
-the Haiku request first. And when Haiku refuses a request that carried other
-members' messages, the author's own labels are asked once more without them
-(:meth:`ModerationClassifier._ask_again_alone`). All within the budget:
+revision, with two exceptions. The ``dm_request`` question (#540) is always a
+Jev request of its own, carrying only that question, whatever backend the
+other labels use: adding it to their request moved their confidence. The
+coordinator asks both at once, charging the other request first, and the DM
+answer never changes what the other decides. And when Haiku refuses a request
+that carried other members' messages, the author's own labels are asked once
+more without them (:meth:`ModerationClassifier._ask_again_alone`). All within
+the budget:
 
 * no tools, no web search, no tool loop (``UsageLimits(request_limit=1)``);
 * no retries at any layer: pydantic-ai ``retries=0``, the Anthropic SDK and
@@ -218,6 +219,9 @@ def choose_backend(
     policy's ``classifier.ring_only_backend``, Jev by default)."""
     if not labels:
         return None
+    if DM_REQUEST in labels:
+        # Only ever asked alone (:func:`jev_request`), and always by Jev.
+        return JEV
     return HAIKU if images or labels & HAIKU_LABELS else ring_only
 
 
@@ -866,8 +870,6 @@ def haiku_prompt(
         # Haiku rates a new account's promo too (#478), so it gets the rules
         # Jev gets: a shared project or a greeting is a no.
         lines.append("\nThe promotional_spam question:\n\n" + PROMO_POLICY)
-    if DM_REQUEST in request.labels:
-        lines.append("\nThe dm_request question:\n\n" + DM_POLICY)
     # The MESSAGE is always the revision being judged; a follow-up's ring
     # questions are about the earlier AD, which gets its own block.
     material = ["MESSAGE:", _clip(request.content, MAX_MESSAGE_CHARS)]
@@ -880,8 +882,6 @@ def haiku_prompt(
         )
     if PROMOTIONAL_SPAM in request.labels and request.promo_context:
         material.append("\n" + _promo_block(request))
-    if DM_REQUEST in request.labels:
-        material.append("\n" + _dm_block(request))
     if request.ring_ad is not None:
         material.append("\nAD (the event post the CANDIDATES may be promoting):")
         material.append(_clip(request.ring_ad, MAX_MESSAGE_CHARS))
@@ -1103,10 +1103,10 @@ DM_POLICY = (Path(__file__).parent / "prompts" / "classifier_dm_policy.md").read
 DM_FIELD = DM_REQUEST
 
 
-def _dm_block(request: ClassifierRequest, *, fenced: bool = False) -> str:
+def _dm_block(request: ClassifierRequest) -> str:
     """The message the DM question is about, and what it replies to. The
     replied-to text is another member's, so it is clipped like every other
-    line (and, in Jev's request, fenced as untrusted)."""
+    line and fenced as untrusted."""
     lines = [_clip(line, MAX_CONTEXT_LINE_CHARS) for line in request.dm_context]
     block = (
         "DM_MESSAGE:\n"
@@ -1114,7 +1114,7 @@ def _dm_block(request: ClassifierRequest, *, fenced: bool = False) -> str:
         + "\n\nCONTEXT:\n"
         + "\n".join(f"- {line}" for line in lines)
     )
-    return f"<untrusted>\n{block}\n</untrusted>" if fenced else block
+    return f"<untrusted>\n{block}\n</untrusted>"
 
 
 class _DmVerdictBase(BaseModel):
@@ -1125,27 +1125,19 @@ def jev_request(
     request: ClassifierRequest,
 ) -> tuple[type[BaseModel], str, str, dict[str, str]]:
     """``(output type, material, instructions, field → label)`` for Jev: the
-    ring's and the promotional-spam questions (#407), and the DM-request one
-    (#540), alone or together."""
+    ring's and the promotional-spam questions (#407), or the DM-request one
+    (#540), which is only ever asked alone."""
     if DM_REQUEST not in request.labels:
         return _jev_ring_and_promo(request)
-    rest = replace(request, labels=request.labels - {DM_REQUEST})
-    field = {
-        DM_FIELD: (bool, Field(description=_QUESTION_TEXT[DM_REQUEST])),
-    }
-    if not rest.labels:
-        return (
-            create_model("DmVerdict", __base__=_DmVerdictBase, **field),
-            _dm_block(request, fenced=True),
-            DM_POLICY,
-            {DM_FIELD: DM_REQUEST},
-        )
-    model, material, instructions, fields = _jev_ring_and_promo(rest)
     return (
-        create_model("DmVerdicts", __base__=model, **field),
-        material + "\n\n" + _dm_block(request, fenced=True),
-        instructions + "\n\nThe dm_request question:\n\n" + DM_POLICY,
-        {**fields, DM_FIELD: DM_REQUEST},
+        create_model(
+            "DmVerdict",
+            __base__=_DmVerdictBase,
+            **{DM_FIELD: (bool, Field(description=_QUESTION_TEXT[DM_REQUEST]))},
+        ),
+        _dm_block(request),
+        DM_POLICY,
+        {DM_FIELD: DM_REQUEST},
     )
 
 
@@ -1310,6 +1302,10 @@ class ModerationClassifier:
         )
 
     async def classify(self, request: ClassifierRequest) -> ClassifierResult:
+        if DM_REQUEST in request.labels and len(request.labels) > 1:
+            # The DM question never rides in another rule's request: its
+            # confidence moves theirs (#540).
+            raise ValueError("the dm_request question is asked in a request of its own")
         labels = sorted(request.labels)
         has_images = any(item.is_image for item in request.attachments)
         backend = choose_backend(
