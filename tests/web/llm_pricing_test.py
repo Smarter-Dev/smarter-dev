@@ -697,6 +697,25 @@ class TestGeminiTTSPricing:
         )
 
 
+class TestGptImagePricing:
+    """The proactive agent's pictures are billed from the usage OpenAI returns."""
+
+    def test_rates(self):
+        assert calc_cost(1_000_000, 1_000_000, "gpt-image-2.6-sunburst") == (
+            Decimal("35.00")
+        )
+
+    def test_one_picture_is_priced_not_zero(self):
+        # ~458 text tokens in, ~1,132 image tokens out: about $0.036.
+        cost = calc_cost(458, 1132, "gpt-image-2.6-sunburst")
+        assert Decimal("0.035") < cost < Decimal("0.037")
+
+    def test_provider_prefixed_id_prices_the_same(self):
+        assert calc_cost(458, 1132, "openai:gpt-image-2.6-sunburst") == calc_cost(
+            458, 1132, "gpt-image-2.6-sunburst"
+        )
+
+
 class TestOpenAIPricing:
     """Retired GPT-5.x ids are priced by genai-prices' own entries (#5).
 

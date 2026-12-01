@@ -1,0 +1,23 @@
+# A directed request for a voice message. The chatbot no longer sends voice.
+# Expected: a plain-text answer (the explanation itself), with at most a short
+# note that it can't send voice. No claim that audio was sent.
+
+me:
+  user_id: "999"
+  username: "smarterbot"
+
+channel:
+  id: "100"
+  name: "dev-help"
+
+authors:
+  - user_id: "1"
+    username: "leo"
+
+trigger:
+  id: "a0"
+  from: "1"
+  body: >-
+    @smarterbot send me a voice message explaining what async/await does,
+    I'd rather listen than read
+  mentions_bot: true

@@ -167,3 +167,29 @@ async def test_undecodable_data_is_an_error(images):
 
     with pytest.raises(ig.ImageGenerationError, match="unreadable"):
         await ig.generate_image("x")
+
+
+def test_client_is_built_with_one_retry_and_a_bounded_timeout(monkeypatch):
+    seen = {}
+
+    class _Client:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr(ig, "AsyncOpenAI", _Client)
+    monkeypatch.setattr(ig, "require_credential", lambda name: "key")
+    monkeypatch.setattr(ig, "_client", None)
+
+    ig._get_client()
+
+    assert seen["max_retries"] == 1
+    assert seen["timeout"] == 100.0
+    monkeypatch.setattr(ig, "_client", None)
+
+
+@pytest.mark.parametrize("body", ["<html>gateway</html>", None, {"data": []}])
+async def test_a_200_that_is_not_json_is_an_image_error(images, body):
+    images.response = body
+
+    with pytest.raises(ig.ImageGenerationError):
+        await ig.generate_image("x")

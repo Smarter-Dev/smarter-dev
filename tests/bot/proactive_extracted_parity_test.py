@@ -26,7 +26,7 @@ from proactive_agent.response_fitting import (
 )
 from pydantic_ai.models.test import TestModel
 
-from smarter_dev.bot.agents.chat_tools import chat_tool_functions
+from smarter_dev.bot.agents.chat_tools import embedded_proactive_tool_functions
 from smarter_dev.bot.agents.handler_tools import handler_tool_functions
 from smarter_dev.bot.agents.image_generator import STYLE_PREAMBLE
 from smarter_dev.bot.agents.image_prompt_reviewer import SYSTEM_PROMPT as IMAGE_PROMPT
@@ -137,7 +137,7 @@ def test_canonical_schema_copies_are_identical():
 
 
 def test_tool_names_and_discord_splitting_match():
-    integrated_tools = chat_tool_functions() + handler_tool_functions()
+    integrated_tools = embedded_proactive_tool_functions() + handler_tool_functions()
     assert {tool.__name__ for tool in extracted_parity.parity_tool_functions()} == {
         tool.__name__ for tool in integrated_tools
     }
@@ -159,7 +159,12 @@ def test_tool_argument_contracts_match():
             name
         ].function_schema.json_schema
         split_schema = split._function_toolset.tools[name].function_schema.json_schema
-        assert split_schema.get("properties") == integrated_schema.get("properties"), (
-            name
-        )
+        expected_properties = dict(integrated_schema.get("properties") or {})
+        if name == "generate_image":
+            # Intended divergence: the worker's generate_image picks its style
+            # with `kind` ("diagram" or "picture"); the embedded one has none.
+            assert "kind" in split_schema["properties"]
+            assert "kind" not in expected_properties
+            expected_properties["kind"] = split_schema["properties"]["kind"]
+        assert split_schema.get("properties") == expected_properties, name
         assert split_schema.get("required") == integrated_schema.get("required"), name

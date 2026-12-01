@@ -326,6 +326,42 @@ class TestPostProactiveWakeUsage:
         # 300K at $4 + 500K reads at $0.20 + 200K writes at $8 + 100K out at $20.
         assert row.cost_usd == Decimal("4.90")
 
+    def test_a_generated_image_is_recorded_with_its_cost(
+        self, proactive_settings_client: TestClient, session_mock: AsyncMock
+    ):
+        # The proactive agent's pictures: OpenAI's Images API returns text
+        # input tokens and image output tokens; the worker reports them under
+        # the image model's id and the ledger prices them at $5 / $30 per 1M.
+        session_mock.scalar.return_value = None
+        request = {
+            "input_tokens": 458,
+            "output_tokens": 1132,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+        }
+        payload = _usage_payload(
+            entries=[
+                {
+                    "model_id": "gpt-image-2.6-sunburst",
+                    "operation": "agent",
+                    **request,
+                    "requests": [request],
+                }
+            ]
+        )
+
+        response = proactive_settings_client.post(_url() + "/usage", json=payload)
+
+        assert response.status_code == 200
+        (row,) = [call.args[0] for call in session_mock.add.call_args_list]
+        assert row.provider_key == "openai"
+        assert row.model_id == "gpt-image-2.6-sunburst"
+        assert row.input_tokens == 458
+        assert row.output_tokens == 1132
+        assert row.details["guild_id"] == _GUILD
+        # 458 text tokens at $5/M + 1,132 image tokens at $30/M.
+        assert row.cost_usd == Decimal("0.036250")
+
     def test_workers_without_cache_writes_still_record(
         self, proactive_settings_client: TestClient, session_mock: AsyncMock
     ):

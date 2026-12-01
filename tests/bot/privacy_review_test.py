@@ -471,7 +471,7 @@ async def test_purge_makes_engines_reload_guild_memory(world, monkeypatch):
 
     engine = ChannelEngine(
         bot=SimpleNamespace(), channel_id=LIVE_CHANNEL, guild_id=int(GUILD),
-        voice_send=None, on_deactivate=None,
+        on_deactivate=None,
     )
     engine._long_term_memory = "kai (old blob) loves rust"
     engine._behavior = "be nice to kai"
@@ -553,7 +553,7 @@ async def test_events_about_blocked_members_are_dropped(monkeypatch):
     )
     engine = ChannelEngine(
         bot=SimpleNamespace(), channel_id=1, guild_id=int(GUILD),
-        voice_send=None, on_deactivate=None,
+        on_deactivate=None,
     )
     monkeypatch.setattr(engine, "_event_log_redis", lambda: object())
 

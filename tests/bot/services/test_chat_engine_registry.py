@@ -34,8 +34,6 @@ def fake_bot():
     return bot
 
 
-async def _noop_voice(channel_id, text, reply_to, instruction=None):
-    pass
 
 
 @pytest.mark.asyncio
@@ -43,10 +41,10 @@ async def test_ensure_engine_reuses_active_engine(fake_bot):
     """A second mention inside the window reuses the same engine."""
     registry = ChatEngineRegistry()
     first = await registry.ensure_engine(
-        bot=fake_bot, channel_id=42, guild_id=99, voice_send=_noop_voice
+        bot=fake_bot, channel_id=42, guild_id=99
     )
     second = await registry.ensure_engine(
-        bot=fake_bot, channel_id=42, guild_id=99, voice_send=_noop_voice
+        bot=fake_bot, channel_id=42, guild_id=99
     )
     assert second is first
     assert await registry.has_active(42) is True
@@ -66,7 +64,7 @@ async def test_expired_engine_is_replaced_on_next_mention(fake_bot, fake_memory)
         new=AsyncMock(),
     ):
         first = await registry.ensure_engine(
-            bot=fake_bot, channel_id=42, guild_id=99, voice_send=_noop_voice
+            bot=fake_bot, channel_id=42, guild_id=99
         )
         # Simulate 30+ minutes since the engine last spoke.
         first.last_sent_at = (
@@ -80,7 +78,7 @@ async def test_expired_engine_is_replaced_on_next_mention(fake_bot, fake_memory)
         # ...so ensure_engine tears it down and returns a brand-new engine that
         # responds on this very first mention.
         second = await registry.ensure_engine(
-            bot=fake_bot, channel_id=42, guild_id=99, voice_send=_noop_voice
+            bot=fake_bot, channel_id=42, guild_id=99
         )
         assert second is not first
         assert first.active is False

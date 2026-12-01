@@ -331,7 +331,6 @@ async def test_chat_engine_defers_turn_until_list_loads(monkeypatch):
         bot=SimpleNamespace(),
         channel_id=CHANNEL,
         guild_id=GUILD,
-        voice_send=AsyncMock(),
         on_deactivate=AsyncMock(),
     )
     engine.activation_message = _message(1007, NIA_USER, "hi")
@@ -354,7 +353,6 @@ async def test_response_gate_grounding_drops_blocked_messages(kai_blocked):
         bot=_fake_bot(messages),
         channel_id=CHANNEL,
         guild_id=GUILD,
-        voice_send=AsyncMock(),
         on_deactivate=AsyncMock(),
     )
     candidate = _message(1005, NIA_USER, f"<@{KAI}> right?", minutes=4)

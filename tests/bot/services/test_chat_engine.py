@@ -8,7 +8,6 @@ The agent run itself is patched out — these tests verify the *plumbing*:
 - ``continue_watching=False`` deactivates the engine
 - a stop-phrase message deactivates silently and arms cooldown
 - ``reply_to_message_id`` is forwarded to the Discord REST call
-- voice-only and text+voice outputs dispatch correctly
 - initial activation uses ``build_initial_input``; follow-ups use
   ``build_followup_input`` with the drained queue
 - the engine round-trips Pydantic AI's ``message_history`` through memory
@@ -48,8 +47,6 @@ def _send(
     notes: str | None = "n",
     target_message_id: str = "9001",
     reply_directly: bool = False,
-    voice_summary: str | None = None,
-    voice_instruction: str | None = None,
     continue_watching: bool = True,
 ) -> TurnDecision:
     """Build a TurnDecision that carries a populated response.
@@ -71,8 +68,6 @@ def _send(
             target_message_id=target_message_id,
             reply_directly=reply_directly,
             message=message,
-            voice_summary=voice_summary,
-            voice_instruction=voice_instruction,
         ),
         topic=topic,
         notes=notes,
@@ -189,20 +184,16 @@ def fake_bot():
     return bot
 
 
-async def _build_engine(bot, voice_send=None):
+async def _build_engine(bot):
     deactivated: list[int] = []
 
     async def _on_deactivate(channel_id: int) -> None:
         deactivated.append(channel_id)
 
-    async def _noop_voice(channel_id, text, reply_to, instruction=None):
-        pass
-
     engine = ChannelEngine(
         bot=bot,
         channel_id=42,
         guild_id=99,
-        voice_send=voice_send or _noop_voice,
         on_deactivate=_on_deactivate,
     )
     return engine, deactivated
@@ -534,66 +525,6 @@ async def test_send_response_reply_to_message_id_passes_through(fake_bot, fake_m
 
 
 @pytest.mark.asyncio
-async def test_voice_only_response_sends_voice_not_text(fake_bot, fake_memory):
-    voice_calls: list[tuple] = []
-
-    async def voice_send(channel_id, text, reply_to, instruction=None):
-        voice_calls.append((channel_id, text, reply_to))
-
-    async def fake_run(*, user_prompt, message_history, deps, **kwargs):
-        return _result(
-            _send(
-                voice_summary="async/await lets you write concurrent code that reads like sync",
-                topic="async basics",
-                notes="user wanted a voice explainer",
-            )
-        )
-
-    patches = _patch_engine(agent_run=fake_run, fake_memory=fake_memory)
-    with patches[0], patches[1], patches[2], patches[3]:
-        engine, _ = await _build_engine(fake_bot, voice_send=voice_send)
-        engine.start()
-        engine.trigger_initial(_fake_trigger_message())
-        await asyncio.sleep(0.05)
-        await engine.shutdown()
-
-    assert voice_calls
-    assert "async" in voice_calls[0][1]
-    fake_bot.rest.create_message.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_text_and_voice_dispatched_in_parallel(fake_bot, fake_memory):
-    """Both channels populated → both sends happen for the same turn."""
-    voice_calls: list[tuple] = []
-
-    async def voice_send(channel_id, text, reply_to, instruction=None):
-        voice_calls.append((channel_id, text, reply_to))
-
-    async def fake_run(*, user_prompt, message_history, deps, **kwargs):
-        return _result(
-            _send(
-                "Here's the long explanation with code...\n\n```python\nimport asyncio\n```",
-                voice_summary="check the message — there's a Python example",
-                topic="explained async with code",
-                notes="user wanted both audio and code",
-            )
-        )
-
-    patches = _patch_engine(agent_run=fake_run, fake_memory=fake_memory)
-    with patches[0], patches[1], patches[2], patches[3]:
-        engine, _ = await _build_engine(fake_bot, voice_send=voice_send)
-        engine.start()
-        engine.trigger_initial(_fake_trigger_message())
-        await asyncio.sleep(0.05)
-        await engine.shutdown()
-
-    assert voice_calls, "expected voice send"
-    fake_bot.rest.create_message.assert_awaited()
-    assert "Python example" in voice_calls[0][1]
-
-
-@pytest.mark.asyncio
 async def test_fire_now_re_triggers_an_active_engine(fake_bot, fake_memory):
     """Regression: a follow-up @mention on an active engine used to drop
     silently because trigger_initial set the fire event but the queue was
@@ -627,102 +558,6 @@ async def test_fire_now_re_triggers_an_active_engine(fake_bot, fake_memory):
         "follow-up engagement didn't trigger another agent run — "
         "fire_now/observe path is broken"
     )
-
-
-@pytest.mark.asyncio
-async def test_voice_instruction_forwarded_to_voice_send(fake_bot, fake_memory):
-    """SendResponse.voice_instruction reaches voice_send so the TTS service
-    can use it as a stage direction."""
-    voice_calls: list[tuple] = []
-
-    async def voice_send(channel_id, text, reply_to, instruction=None):
-        voice_calls.append((channel_id, text, reply_to, instruction))
-
-    async def fake_run(*, user_prompt, message_history, deps, **kwargs):
-        return _result(
-            _send(
-                voice_summary="bazinga",
-                voice_instruction="Say this with mock-serious deadpan delivery",
-                topic="t",
-                notes="n",
-            )
-        )
-
-    patches = _patch_engine(agent_run=fake_run, fake_memory=fake_memory)
-    with patches[0], patches[1], patches[2], patches[3]:
-        engine, _ = await _build_engine(fake_bot, voice_send=voice_send)
-        engine.start()
-        engine.trigger_initial(_fake_trigger_message())
-        await asyncio.sleep(0.05)
-        await engine.shutdown()
-
-    assert voice_calls
-    assert voice_calls[0][3] == "Say this with mock-serious deadpan delivery"
-
-
-@pytest.mark.asyncio
-async def test_voice_only_failure_posts_fallback(fake_bot, fake_memory):
-    """If voice fails and there's no text alongside, the user is told —
-    silence after a request would look like the agent ignored them.
-    Regression for Discord 50173 (no SEND_VOICE_MESSAGES permission)."""
-
-    async def voice_send(channel_id, text, reply_to, instruction=None):
-        raise RuntimeError("Discord error 400: 50173")
-
-    async def fake_run(*, user_prompt, message_history, deps, **kwargs):
-        return _result(
-            _send(
-                voice_summary="here you go",
-                topic="t",
-                notes="n",
-            )
-        )
-
-    patches = _patch_engine(agent_run=fake_run, fake_memory=fake_memory)
-    with patches[0], patches[1], patches[2], patches[3]:
-        engine, _ = await _build_engine(fake_bot, voice_send=voice_send)
-        engine.start()
-        engine.trigger_initial(_fake_trigger_message())
-        await asyncio.sleep(0.05)
-        await engine.shutdown()
-
-    # The fallback "Couldn't send a voice message..." post should be the
-    # only thing on the channel.
-    fake_bot.rest.create_message.assert_awaited()
-    posted = fake_bot.rest.create_message.await_args.kwargs.get("content", "")
-    assert "voice message" in posted.lower()
-
-
-@pytest.mark.asyncio
-async def test_voice_failure_with_text_does_not_post_extra_fallback(fake_bot, fake_memory):
-    """When voice fails but text was sent alongside, no extra error message
-    is posted (the user already got the text reply)."""
-
-    async def voice_send(channel_id, text, reply_to, instruction=None):
-        raise RuntimeError("Discord error 400")
-
-    async def fake_run(*, user_prompt, message_history, deps, **kwargs):
-        return _result(
-            _send(
-                "here's the text",
-                voice_summary="and a voice version",
-                topic="t",
-                notes="n",
-            )
-        )
-
-    patches = _patch_engine(agent_run=fake_run, fake_memory=fake_memory)
-    with patches[0], patches[1], patches[2], patches[3]:
-        engine, _ = await _build_engine(fake_bot, voice_send=voice_send)
-        engine.start()
-        engine.trigger_initial(_fake_trigger_message())
-        await asyncio.sleep(0.05)
-        await engine.shutdown()
-
-    # Exactly one create_message — the text reply, not a fallback.
-    assert fake_bot.rest.create_message.await_count == 1
-    posted = fake_bot.rest.create_message.await_args.kwargs.get("content", "")
-    assert posted == "here's the text"
 
 
 @pytest.mark.asyncio
@@ -789,12 +624,12 @@ async def test_inference_http_error_posts_generic_admin_link(fake_bot, fake_memo
     assert persisted["model_name"] == "kimi-k2.6"
 
 
-def test_response_body_requires_message_or_voice():
-    """Validator: dropping both channels raises at construction time."""
+def test_response_body_requires_a_message():
+    """Validator: an empty reply raises at construction time."""
     with pytest.raises(ValueError):
         ResponseBody(target_message_id="1")
     with pytest.raises(ValueError):
-        ResponseBody(target_message_id="1", message="", voice_summary=None)
+        ResponseBody(target_message_id="1", message="")
 
 
 def test_turn_decision_rejects_response_without_qualifying_score():
@@ -873,17 +708,13 @@ def test_turn_decision_allows_silence_after_non_english_warning():
 
 
 @pytest.mark.parametrize(
-    ("message", "voice_summary"),
+    "message",
     [
-        ("Here is how to fix the KeyError.", None),
-        ("Please use English. " + "x" * 230, None),
-        ("Please use English.", "Please use English."),
+        "Here is how to fix the KeyError.",
+        "Please use English. " + "x" * 230,
     ],
 )
-def test_turn_decision_rejects_invalid_non_english_response(
-    message: str,
-    voice_summary: str | None,
-):
+def test_turn_decision_rejects_invalid_non_english_response(message: str):
     with pytest.raises(ValueError):
         TurnDecision(
             rankings=[
@@ -893,7 +724,6 @@ def test_turn_decision_rejects_invalid_non_english_response(
             response=ResponseBody(
                 target_message_id="1",
                 message=message,
-                voice_summary=voice_summary,
             ),
             topic="x",
         )
