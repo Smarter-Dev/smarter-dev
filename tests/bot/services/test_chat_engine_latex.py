@@ -33,8 +33,6 @@ def _engine(create_message: AsyncMock, renderer: object) -> ChannelEngine:
     bot.rest.create_message = create_message
     bot.d = {"latex_renderer": renderer}
 
-    async def _noop_voice(*args, **kwargs):
-        return None
 
     async def _noop_deactivate(_channel_id):
         return None
@@ -43,7 +41,6 @@ def _engine(create_message: AsyncMock, renderer: object) -> ChannelEngine:
         bot=bot,
         channel_id=42,
         guild_id=99,
-        voice_send=_noop_voice,
         on_deactivate=_noop_deactivate,
     )
 

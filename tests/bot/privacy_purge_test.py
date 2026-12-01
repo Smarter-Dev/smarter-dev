@@ -785,7 +785,6 @@ async def test_engine_created_mid_purge_does_not_write_old_history_back(
                 bot=SimpleNamespace(),
                 channel_id=STORED_CHANNEL,
                 guild_id=int(GUILD),
-                voice_send=None,
                 on_deactivate=None,
             )
             engine.queue.append(SimpleNamespace(message=SimpleNamespace(

@@ -138,7 +138,7 @@ def _followup_input(body: str, message_id: str) -> FollowupAgentInput:
 def _response_text(output) -> str:
     if output.response is None:
         return ""
-    return (output.response.message or output.response.voice_summary or "").strip()
+    return (output.response.message or "").strip()
 
 
 def _rankings(output) -> list[dict]:

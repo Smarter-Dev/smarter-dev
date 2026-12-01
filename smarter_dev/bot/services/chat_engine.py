@@ -111,7 +111,6 @@ from smarter_dev.shared.exception_logging import log_exception
 from smarter_dev.shared.guild_event_log import read_since
 from smarter_dev.shared.guild_event_log import read_window
 from smarter_dev.shared.message_content import exception_trace
-from smarter_dev.shared.message_content import exception_type_name
 from smarter_dev.shared.model_catalog import get_model
 from smarter_dev.shared.request_usage import RequestTokens
 from smarter_dev.shared.request_usage import billing_stage
@@ -197,22 +196,10 @@ class _QueuedMessage:
 
 
 @dataclass
-class _VoiceOutcome:
-    """Result of a voice send for one turn — surfaced to the persister."""
-
-    sent_ok: bool
-    tokens_input: int = 0
-    tokens_output: int = 0
-    model_name: str | None = None
-    error: str | None = None
-
-
-@dataclass
 class _TurnDispatchOutcome:
     """Per-turn dispatch result returned by ``_apply_output`` so the engine
     can persist it before any subsequent deactivation tears state down."""
 
-    voice: _VoiceOutcome | None = None
     deactivate_reason: str | None = None
 
 
@@ -223,7 +210,6 @@ class ChannelEngine:
     bot: Any  # hikari.GatewayBot; Any keeps tests light
     channel_id: int
     guild_id: int
-    voice_send: Callable[[int, str, int | None, str | None], Awaitable[Any]]
     on_deactivate: Callable[[int], Awaitable[None]]
 
     queue: list[_QueuedMessage] = field(default_factory=list)
@@ -938,7 +924,6 @@ class ChannelEngine:
             # appends events to it; we drain after the run.
             start_collection()
             set_last_model_call(self._last_model_call_at)
-            image_quota = await self._fetch_image_quota()
             # The ``<your-model>`` metadata advertises the model that actually
             # authors the reply so "what model are you?" answers correctly. The
             # primary is the answerer in BOTH modes now (it is the single agent in
@@ -948,7 +933,6 @@ class ChannelEngine:
             user_prompt, message_history = build_agent_call(
                 agent_input,
                 history,
-                image_quota=image_quota,
                 model_name=resolved_model_name,
                 reasoning_level=resolved_reasoning_wire,
             )
@@ -1269,7 +1253,6 @@ class ChannelEngine:
                         )
                     ]
 
-                voice = dispatch.voice
                 duration_ms = int(
                     (datetime.now(UTC) - turn_started_at).total_seconds() * 1000
                 )
@@ -1297,15 +1280,6 @@ class ChannelEngine:
                         chat_cache_read_tokens=chat_cache_read,
                         chat_cache_write_tokens=chat_cache_write,
                         chat_stages=chat_stages,
-                        voice_tokens_input=(
-                            voice.tokens_input if voice else 0
-                        ),
-                        voice_tokens_output=(
-                            voice.tokens_output if voice else 0
-                        ),
-                        voice_model_name=voice.model_name if voice else None,
-                        voice_sent_ok=voice.sent_ok if voice else None,
-                        voice_send_error=voice.error if voice else None,
                         compaction_events=compaction_events,
                     )
             except Exception:
@@ -1353,7 +1327,7 @@ class ChannelEngine:
         if output.response is not None:
             self.consecutive_no_response = 0
             self.last_sent_at = datetime.now(UTC)
-            outcome.voice = await self._send(output.response, images)
+            await self._send(output.response, images)
         else:
             # No textual reply this turn. If the agent still generated an image,
             # post it standalone — that counts as engagement, so it must NOT burn
@@ -1375,11 +1349,9 @@ class ChannelEngine:
 
     async def _send(
         self, body: ResponseBody, images: list[GeneratedImage] | None = None
-    ) -> _VoiceOutcome | None:
+    ) -> None:
         """Dispatch the agent's send outputs.
 
-        Returns the voice outcome (sent_ok + usage + error) when voice was
-        attempted, None otherwise — so the engine can record it on the turn.
         Any ``images`` ride along on the text reply; if there's no text this
         turn they're posted as their own message so they still reach the channel.
         """
@@ -1393,12 +1365,9 @@ class ChannelEngine:
             reply_to = int(body.target_message_id)
 
         has_text = bool(body.message and body.message.strip())
-        has_voice = bool(body.voice_summary and body.voice_summary.strip())
 
-        voice_outcome: _VoiceOutcome | None = None
-
-        if not has_text and not has_voice and not images:
-            return None
+        if not has_text and not images:
+            return
 
         # Dispatch in parallel; capture each result independently.
         async def _text_runner() -> bool:
@@ -1409,11 +1378,6 @@ class ChannelEngine:
                 return sent
             return await self._send_text(body.message, reply_to, images)
 
-        async def _voice_runner() -> _VoiceOutcome:
-            return await self._send_voice(
-                body.voice_summary, reply_to, body.voice_instruction
-            )
-
         tasks: dict[str, asyncio.Task] = {}
         if has_text:
             tasks["text"] = asyncio.create_task(_text_runner())
@@ -1422,36 +1386,7 @@ class ChannelEngine:
             tasks["images"] = asyncio.create_task(
                 self._post_images(images, reply_to)
             )
-        if has_voice:
-            tasks["voice"] = asyncio.create_task(_voice_runner())
-
-        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
-        for kind, res in zip(tasks.keys(), results):
-            if kind == "voice":
-                if isinstance(res, BaseException):
-                    voice_outcome = _VoiceOutcome(
-                        sent_ok=False,
-                        error=exception_type_name(res),
-                    )
-                else:
-                    voice_outcome = res
-            # "images" is a best-effort standalone post — nothing to record.
-
-        # Voice-only failed → tell the user so silence doesn't look like
-        # the agent ignored them.
-        if (
-            has_voice
-            and voice_outcome is not None
-            and not voice_outcome.sent_ok
-            and not has_text
-        ):
-            await self._post_error(
-                "Couldn't send a voice message in this channel — give the bot "
-                "SEND_VOICE_MESSAGES permission, or ask me to reply in text.",
-                reply_to=reply_to,
-            )
-
-        return voice_outcome
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
 
     def _latex_renderer(self) -> Any | None:
         """Return the process-wide fenced-LaTeX renderer, if configured."""
@@ -1946,9 +1881,6 @@ class ChannelEngine:
                 target_message_id=top_ranked.message_id,
                 reply_directly=brief.reply_directly,
                 message=writer_output_body.message,
-                voice_summary=(
-                    writer_output_body.voice_summary if brief.send_voice else None
-                ),
             )
         decision = TurnDecision.model_construct(
             rankings=briefing.rankings,
@@ -2407,68 +2339,10 @@ class ChannelEngine:
     def _shared_api_client(self) -> Any | None:
         """The bot's shared APIClient (set on ``bot.d``), or None if absent.
 
-        Reused for the image-quota calls — both the per-turn read here and the
-        ``generate_image`` tool via ``ChatDeps.api_client`` — so we don't build
-        (and leak) a fresh HTTP client every turn.
+        Reused for the tool calls that go through ``ChatDeps.api_client`` so we
+        don't build (and leak) a fresh HTTP client every turn.
         """
         return getattr(self.bot, "d", {}).get("api_client")
-
-    async def _fetch_image_quota(self) -> dict | None:
-        """Read this guild's remaining image budget for the prompt (best-effort).
-
-        Surfaced to the agent as ``<image-quota>`` in the per-turn metadata so it
-        knows up front how many technical images it can still draw this hour.
-        Any failure degrades to no tag rather than blocking the turn.
-        """
-        api = self._shared_api_client()
-        if api is None:
-            return None
-        try:
-            resp = await api.get(
-                "/image-generations/quota",
-                params={"guild_id": str(self.guild_id)},
-            )
-            if resp.status_code < 400:
-                return resp.json()
-        except Exception:
-            log_exception(
-                logger,
-                "could not fetch image quota for guild %s",
-                self.guild_id,
-                level=logging.DEBUG,
-            )
-        return None
-
-    async def _send_voice(
-        self,
-        voice_summary: str,
-        reply_to: int | None,
-        instruction: str | None,
-    ) -> _VoiceOutcome:
-        try:
-            usage = await self.voice_send(
-                self.channel_id, voice_summary.strip(), reply_to, instruction
-            )
-        except Exception as e:
-            # The voice summary is the bot's reply, which can quote a member,
-            # and a TTS or Discord error can echo it: log and keep the type.
-            logger.error(
-                "Voice send failed for channel %s\n%s",
-                self.channel_id,
-                exception_trace(e),
-            )
-            return _VoiceOutcome(sent_ok=False, error=exception_type_name(e))
-        # The voice_send callback returns a TTSUsage (from VoiceService) when
-        # successful. Older callers may return None — handle both.
-        tokens_in = int(getattr(usage, "tokens_input", 0) or 0)
-        tokens_out = int(getattr(usage, "tokens_output", 0) or 0)
-        model = getattr(usage, "model_name", None) or None
-        return _VoiceOutcome(
-            sent_ok=True,
-            tokens_input=tokens_in,
-            tokens_output=tokens_out,
-            model_name=model,
-        )
 
     async def _post_error(self, text: str, *, reply_to: int | None = None) -> None:
         """Send a brief, user-facing error message to the channel.

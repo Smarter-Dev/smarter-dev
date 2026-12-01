@@ -124,14 +124,11 @@ def _make_engine(fake_redis) -> ChannelEngine:
     async def _on_deactivate(channel_id: int) -> None:
         pass
 
-    async def _noop_voice(channel_id, text, reply_to, instruction=None):
-        pass
 
     engine = ChannelEngine(
         bot=bot,
         channel_id=42,
         guild_id=99,
-        voice_send=_noop_voice,
         on_deactivate=_on_deactivate,
     )
     engine.activation_message = SimpleNamespace(

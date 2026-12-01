@@ -46,8 +46,11 @@ IMAGE_QUALITY = "medium"
 OUTPUT_FORMAT = "png"
 _FORMAT_MIME = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
 
-# Generous: OpenAI documents complex image requests taking a long time.
-REQUEST_TIMEOUT_SECONDS = 240.0
+# Live latency is 23 to 27 s. One retry, because the SDK default of two with a
+# long timeout holds a turn for the product of the two (and a timed-out attempt
+# the server finished is still billed).
+REQUEST_TIMEOUT_SECONDS = 100.0
+MAX_RETRIES = 1
 
 
 class ImageGenerationError(RuntimeError):
@@ -124,7 +127,9 @@ def _get_client() -> AsyncOpenAI:
     global _client
     if _client is None:
         _client = AsyncOpenAI(
-            api_key=require_credential("openai"), timeout=REQUEST_TIMEOUT_SECONDS
+            api_key=require_credential("openai"),
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            max_retries=MAX_RETRIES,
         )
     return _client
 
@@ -192,6 +197,11 @@ async def generate_image(
             f"the image provider could not be reached ({type(e).__name__})"
         ) from e
 
+    # A 200 that is not JSON comes back from the SDK as a bare string, not an
+    # object with ``data``.
+    items = getattr(response, "data", None)
+    if not isinstance(items, list | tuple):
+        raise ImageGenerationError("the image provider returned an unreadable response")
     usage = getattr(response, "usage", None)
     if usage is not None:
         logger.info(
@@ -199,7 +209,7 @@ async def generate_image(
             usage.input_tokens,
             usage.output_tokens,
         )
-    encoded = response.data[0].b64_json if response.data else None
+    encoded = getattr(items[0], "b64_json", None) if items else None
     if not encoded:
         raise ImageGenerationError("the image provider returned no image data")
     try:

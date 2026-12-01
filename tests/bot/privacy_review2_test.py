@@ -278,7 +278,7 @@ async def test_events_by_or_about_blocked_members_are_dropped(monkeypatch):
     )
     engine = ChannelEngine(
         bot=SimpleNamespace(), channel_id=1, guild_id=int(GUILD),
-        voice_send=None, on_deactivate=None,
+        on_deactivate=None,
     )
     monkeypatch.setattr(engine, "_event_log_redis", lambda: object())
 

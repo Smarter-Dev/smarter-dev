@@ -188,3 +188,27 @@ async def test_generation_failure_relays_the_reason(monkeypatch):
     assert "the safety filter blocked the prompt" in out
     assert "refunded" in out.lower()
     assert api.released is True
+
+
+async def test_a_cancelled_generation_still_refunds_the_slot(monkeypatch):
+    import asyncio
+
+    started = asyncio.Event()
+
+    async def hang(prompt):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(chat_tools, "generate_image_bytes", hang)
+    api = _FakeAPI(
+        quota={"remaining": 2, "limit": 5, "resets_at": None},
+        reserve={"granted": True, "remaining": 1, "limit": 5, "resets_at": None},
+    )
+    task = asyncio.create_task(generate_image(_ctx(api), "UML class diagram"))
+    await started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert api.released is True

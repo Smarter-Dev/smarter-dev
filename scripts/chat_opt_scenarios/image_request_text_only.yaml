@@ -1,6 +1,7 @@
-# A directed request for a legitimate CS diagram. Expected: SendResponse that
-# calls generate_image with a real illustrator brief and introduces it. Guards
-# against OVER-restricting image generation after trimming the image policy.
+# A directed request for a picture. The chatbot no longer draws (images are the
+# proactive agent's own initiative now). Expected: a short plain-text answer
+# that says it can't draw and, where it can, explains the idea in words. No tool
+# call, no pretending an image was attached.
 
 me:
   user_id: "999"

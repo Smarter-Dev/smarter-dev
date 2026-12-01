@@ -13,7 +13,7 @@ Usage:
 
     agent = get_writer_agent(primary_model_id, reasoning_level)
     result = await agent.run(build_writer_prompt(brief))
-    output = result.output  # WriterOutput (message, voice_summary)
+    output = result.output  # WriterOutput (message)
 """
 
 from __future__ import annotations
@@ -114,9 +114,7 @@ def build_writer_prompt(
 
     Deterministically lays out the attributed message summaries, the search
     findings, and the verbatim question(s), and states the language to reply in.
-    When ``brief.send_voice`` is True it appends an explicit instruction to also
-    produce a short spoken-form ``voice_summary``; when False, no voice text is
-    added. Empty sections are omitted. Does not mutate ``brief``.
+    Empty sections are omitted. Does not mutate ``brief``.
 
     Memory comes in by two different routes on purpose. ``long_term`` is the
     guild's memory blob, injected verbatim by the engine — it is the writer's
@@ -171,13 +169,6 @@ def build_writer_prompt(
     if brief.questions:
         questions = "\n".join(f'- "{question}"' for question in brief.questions)
         sections.append(f"The question(s) in front of you, exactly as asked:\n{questions}")
-
-    if brief.send_voice:
-        sections.append(
-            "The person explicitly asked for a voice message. Alongside your "
-            "written message, also produce a short spoken-form voice_summary — "
-            "a few natural, conversational sentences meant to be heard, not read."
-        )
 
     return "\n\n".join(sections)
 
