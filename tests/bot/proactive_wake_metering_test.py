@@ -161,10 +161,19 @@ async def test_the_idle_fold_bills_its_note(wake, monkeypatch):
     start, service = wake
     state = start(agent_model())
     history = long_history()
+    # This test is about the bill, not the rule: a 24-message history is too
+    # small to pay for a fold (#532).
+    monkeypatch.setattr(proactive, "fold_pays", lambda *_a, **_k: True)
 
     class Store:
         async def guild_idle_state(self, guild_id):
             return 0.0, False
+
+        async def guild_age(self, guild_id):
+            return None
+
+        async def set_age(self, guild_id, oldest):
+            pass
 
         async def read_guild_raw(self, guild_id):
             return b"raw"
