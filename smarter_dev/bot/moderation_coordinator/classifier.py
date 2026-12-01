@@ -16,10 +16,12 @@ revision, with two exceptions. The ``dm_request`` question (#540) is always a
 Jev request of its own, carrying only that question, whatever backend the
 other labels use: adding it to their request moved their confidence. The
 coordinator asks both at once, charging the other request first, and the DM
-answer never changes what the other decides. And when Haiku refuses a request
-that carried other members' messages, the author's own labels are asked once
-more without them (:meth:`ModerationClassifier._ask_again_alone`). All within
-the budget:
+answer never changes what the other request answers. When the other has no
+confident yes that the policy enforces, the decision waits for the DM answer,
+up to the same deadline; with one, the DM request is dropped unawaited. And
+when Haiku refuses a request that carried other members' messages, the
+author's own labels are asked once more without them
+(:meth:`ModerationClassifier._ask_again_alone`). All within the budget:
 
 * no tools, no web search, no tool loop (``UsageLimits(request_limit=1)``);
 * no retries at any layer: pydantic-ai ``retries=0``, the Anthropic SDK and

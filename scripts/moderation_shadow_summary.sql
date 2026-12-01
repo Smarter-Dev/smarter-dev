@@ -75,7 +75,8 @@ SELECT classifier ->> 'backend' AS backend, classifier ->> 'outcome' AS outcome,
 SELECT CASE WHEN label.key LIKE 'participant:%' THEN 'participant:*' ELSE label.key END AS label,
        label.value ->> 'outcome' AS outcome,
        count(*) AS n,
-       count(*) FILTER (WHERE (label.value ->> 'answer')::boolean) AS yes
+       count(*) FILTER (WHERE label.value ->> 'outcome' = 'answered'
+                          AND (label.value ->> 'answer')::boolean) AS yes
   FROM moderation_shadow_decisions, jsonb_each(labels::jsonb) AS label
  WHERE created_at >= :since
  GROUP BY 1, 2 ORDER BY 1, 2;

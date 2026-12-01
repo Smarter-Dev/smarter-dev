@@ -50,6 +50,7 @@ from smarter_dev.bot.moderation_coordinator.decide import decide
 from smarter_dev.bot.moderation_coordinator.decide import enforceable
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
+from smarter_dev.bot.moderation_coordinator.model import EVENT_PROMOTION
 from smarter_dev.bot.moderation_coordinator.model import PROMOTIONAL_SPAM
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import TIMEOUT
@@ -199,23 +200,53 @@ def facts_hash(facts: MessageFacts) -> str:
     )
 
 
+#: The rule that acts on a confident yes to each label, on the author's own
+#: message. A ``participant:*`` answer is about another member (and only
+#: counts when the ring ad itself is a yes), and a bad-faith one only shapes
+#: a promotional-spam sanction: neither acts alone.
+_ACTS_UNDER = {
+    SCAM: mp.SCAM_GATE,
+    ABUSE: mp.SCAM_GATE,
+    PROMOTIONAL_SPAM: mp.SCAM_GATE,
+    EVENT_PROMOTION: mp.SPAM_RING,
+}
+
+
+def _acts_on_author(result: ClassifierResult, policy: GuildPolicy) -> bool:
+    """Whether the request's confident yes leads to an enforced action on
+    this author's message: a yes whose rule the policy enforces."""
+    return any(
+        verdict.yes and policy.enforces(_ACTS_UNDER.get(label, ""))
+        for label, verdict in result.verdicts.items()
+    )
+
+
 class Coordinator:
     """One process's coordinator: its own state, one classifier."""
 
     async def _classify_with_dm(
-        self, request: ClassifierRequest, dm_request: ClassifierRequest
+        self,
+        request: ClassifierRequest,
+        dm_request: ClassifierRequest,
+        policy: GuildPolicy,
     ) -> tuple[ClassifierResult, ClassifierResult | None]:
         """The request, and the DM question in a request of its own (#540).
 
         Both are asked at once, the first charged first: with budget for one
         request the scam check runs and the DM answer is unknown. The DM
-        question is always its own Jev request, never part of the first. The DM
-        request never delays or changes what the first one decides: when the
-        first one already has a confident yes (the action is on its way, and
-        a warning is the lesser sanction), the DM request is dropped without
-        waiting for it; whatever goes wrong with it leaves no DM verdict
-        (unknown, nothing done), and it is bounded by the same deadline as
-        any request.
+        question is always its own Jev request, never part of the first.
+
+        The DM request is dropped, without waiting for it, only when the first
+        one has a confident yes on this author's own message under a rule the
+        policy enforces (:func:`_acts_on_author`): that action is on its way,
+        and a warning is the lesser sanction. In every other case the DM
+        request is awaited: with no confident yes the first request's verdict
+        waits for the DM answer, up to the same deadline as any request (a
+        slow DM answer delays it that long, and a late one is unknown); a yes
+        under a rule in evaluate, or about another member (``participant:*``),
+        acts on nothing here, so the DM answer is still recorded and acted on.
+        Whatever goes wrong with the DM request leaves no DM verdict (unknown,
+        nothing done).
         """
         first = asyncio.ensure_future(self.classifier.classify(request))
         second = asyncio.ensure_future(self.classifier.classify(dm_request))
@@ -224,7 +255,7 @@ class Coordinator:
         except BaseException:
             second.cancel()
             raise
-        if any(verdict.yes for verdict in result.verdicts.values()):
+        if _acts_on_author(result, policy):
             second.cancel()
             return result, None
         try:
@@ -918,7 +949,9 @@ class Coordinator:
             if dm_request is None:
                 result = await self.classifier.classify(request)
             else:
-                result, dm_result = await self._classify_with_dm(request, dm_request)
+                result, dm_result = await self._classify_with_dm(
+                    request, dm_request, policy
+                )
         except BaseException:
             if first_asker is not None:
                 # Copies waiting on this check get no answer: unknown.

@@ -121,7 +121,11 @@ RULE_HELP = {
     "message the text gate picks costs one extra classifier request, on top "
     "of any other check on it; it counts against the author's budget of 5 "
     "checks per 10 minutes and the server's daily cap, shared with the scam "
-    "checks.",
+    "checks. When another check on the message has no confident yes the rule "
+    "acts on, the decision waits for the DM answer, up to the classifier "
+    "deadline (10 s), and a late answer counts as unknown (nothing is done). "
+    "A confident yes the rules in enforce mode act on, such as a scam, is "
+    "acted on without waiting, and the DM question is dropped.",
 }
 SIGNAL_TITLES = {
     mp.SIGNAL_SCAM_LINK: "Scam link",

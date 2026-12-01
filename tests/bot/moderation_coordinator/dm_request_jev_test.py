@@ -26,17 +26,25 @@ from smarter_dev.bot.moderation_coordinator.classifier import MAX_CONTEXT_LINE_C
 from smarter_dev.bot.moderation_coordinator.classifier import MAX_MATERIAL_BYTES
 from smarter_dev.bot.moderation_coordinator.classifier import ClassifierBudget
 from smarter_dev.bot.moderation_coordinator.classifier import ClassifierRequest
+from smarter_dev.bot.moderation_coordinator.classifier import ClassifierResult
 from smarter_dev.bot.moderation_coordinator.classifier import ModerationClassifier
 from smarter_dev.bot.moderation_coordinator.classifier import choose_backend
 from smarter_dev.bot.moderation_coordinator.classifier import jev_request
 from smarter_dev.bot.moderation_coordinator.coordinator import Coordinator
+from smarter_dev.bot.moderation_coordinator.coordinator import _acts_on_author
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
+from smarter_dev.bot.moderation_coordinator.model import ANSWERED
 from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import EVENT_PROMOTION
+from smarter_dev.bot.moderation_coordinator.model import LOW_CONFIDENCE
 from smarter_dev.bot.moderation_coordinator.model import PROMOTIONAL_SPAM
 from smarter_dev.bot.moderation_coordinator.model import SCAM
+from smarter_dev.bot.moderation_coordinator.model import LabelVerdict
+from smarter_dev.bot.moderation_coordinator.model import participant_label
+from smarter_dev.bot.moderation_coordinator.ownership import RULES
 from smarter_dev.bot.moderation_coordinator.replay import ModelCalls
 from smarter_dev.bot.moderation_coordinator.replay import scripted_jev
+from smarter_dev.shared import moderation_policy as mp
 from smarter_dev.shared.usage_meter import UsageMeter
 from smarter_dev.web.moderation_gateway import types as gw
 from tests.bot.moderation_coordinator.act_test import FIRST
@@ -61,6 +69,10 @@ SCAM_DM_POST = "free nitro giveaway for the first 10 people, DM me to claim"
 JEV_ONLY_DM = ["dm_request"]
 SCAM_YES = {SCAM: (True, 0.97), ABUSE: (False, 0.9)}
 SCAM_NO = {SCAM: (False, 0.9), ABUSE: (False, 0.9)}
+
+
+def _enforcing():
+    return acting(policy(dm_request=True))
 
 
 def _case_for(posts, answers, *, member=NEWCOMER, **over):
@@ -150,6 +162,99 @@ async def test_the_ring_and_the_dm_question_both_yes_is_one_sanction_and_one_dm(
     assert [user for user, _ in h.messenger.dms] == [NEWCOMER.id]
     assert "asked members to DM the author" not in h.messenger.dms[0][1]
     assert "spam ring" in h.messenger.dms[0][1]
+
+
+def _reading_its_policy(h):
+    """The executor reads the policy it acts under from the case, not a DB."""
+
+    async def current(guild_id):
+        return h.case.policy
+
+    h.executor._policies = current
+    return h
+
+
+async def test_a_ring_yes_in_evaluate_leaves_the_dm_check_to_delete_and_warn():
+    """The ring is in evaluate (acts on nothing), the DM rule in enforce. The
+    ring's confident yes must not cancel the DM request: it acts on nothing,
+    so the DM answer is recorded and acted on as usual (round 5, A)."""
+    post = say(NEWCOMER, JAM_POST, NOW)
+    h = _reading_its_policy(
+        harness(
+            _case_for(
+                [post],
+                {EVENT_PROMOTION: (True, 0.95), DM_REQUEST: (True, 0.95)},
+                revision=1,
+                enforced=frozenset(RULES) - {mp.SPAM_RING},
+            )
+        )
+    )
+
+    await h.judge(post)
+
+    assert [c["fields"] for c in h.calls.jev] == [["promotes_event"], ["dm_request"]]
+    assert post.message_id in h.deleted()
+    assert h.port.count("timeout", NEWCOMER.id) == 0
+    assert await _warns() == [rules.DM_REQUEST_WARNING]
+    assert [user for user, _ in h.messenger.dms] == [NEWCOMER.id]
+    assert rules.DM_REQUEST_WARNING in h.messenger.dms[0][1]
+
+
+async def test_a_promo_yes_in_evaluate_leaves_the_dm_check_to_delete_and_warn():
+    posts = _two_channels(DANNIE, PROMO)
+    h = _reading_its_policy(
+        harness(
+            _case_for(
+                posts,
+                {PROMOTIONAL_SPAM: (True, 0.94), DM_REQUEST: (True, 0.95)},
+                member=DANNIE,
+                ring=None,
+                revision=1,
+                enforced=frozenset(RULES) - {mp.SCAM_GATE},
+            )
+        )
+    )
+
+    await h.judge(*posts)
+
+    # Both posts are removed by the DM rule, none by the promo rule's timeout;
+    # the member is warned and told once.
+    assert {p.message_id for p in posts} <= h.deleted()
+    assert h.port.count("timeout", DANNIE.id) == 0
+    assert await _warns() == [rules.DM_REQUEST_WARNING]
+    assert [user for user, _ in h.messenger.dms] == [DANNIE.id]
+    # The promo yes did not cancel the DM question on the copy.
+    assert [c["fields"] for c in h.calls.jev].count(["dm_request"]) == len(posts)
+
+
+async def test_only_a_yes_that_acts_on_this_authors_message_cancels_the_dm_check():
+    """Only a yes that acts on this author's own message cancels. A
+    ``participant:*`` answer is about someone else."""
+    other = participant_label("999")
+    for label, cancels in ((other, False), (SCAM, True), (EVENT_PROMOTION, True)):
+        verdicts = {label: LabelVerdict(label, ANSWERED, True, 0.95)}
+        assert (
+            _acts_on_author(ClassifierResult(verdicts=verdicts), _enforcing())
+            is cancels
+        )
+    # And nothing that is in evaluate cancels, nor an unsure or unknown yes.
+    evaluating = replace(_enforcing(), enforced=frozenset())
+    for label in (SCAM, ABUSE, PROMOTIONAL_SPAM, EVENT_PROMOTION):
+        yes = {label: LabelVerdict(label, ANSWERED, True, 0.95)}
+        assert not _acts_on_author(ClassifierResult(verdicts=yes), evaluating)
+        unsure = {label: LabelVerdict(label, LOW_CONFIDENCE, True, 0.4)}
+        assert not _acts_on_author(ClassifierResult(verdicts=unsure), _enforcing())
+
+
+async def test_a_ring_no_awaits_and_acts_on_the_dm_question():
+    """No confident yes at all: the DM answer is awaited and acted on."""
+    calls = ModelCalls()
+    post = say(NEWCOMER, JAM_POST, NOW)
+    case = _case_for([post], {EVENT_PROMOTION: (False, 0.9), DM_REQUEST: (True, 0.95)})
+    case.reads.now = post.posted_at
+    evaluation = await _coordinator(case, calls).evaluate(post, case.policy)
+    assert [c["fields"] for c in calls.jev] == [["promotes_event"], ["dm_request"]]
+    assert evaluation.decision.targets[NEWCOMER.id].rules == [rules.DM_REQUEST]
 
 
 async def test_the_rule_off_costs_no_request_and_adds_no_field():
