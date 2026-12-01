@@ -71,6 +71,7 @@ from smarter_dev.bot.proactive.adapter import bot_directed_message_ids
 from smarter_dev.bot.proactive.agent import OPERATING_POLICY_BRIEF
 from smarter_dev.bot.proactive.agent import KimiAgentRunner
 from smarter_dev.bot.proactive.agent import build_guild_agent_system_prompt
+from smarter_dev.bot.proactive.agent import estimated_history_tokens
 from smarter_dev.bot.proactive.agent import fold_whole_history
 from smarter_dev.bot.proactive.agent import is_summary_only
 from smarter_dev.bot.proactive.agent import leading_note_pair
@@ -79,8 +80,10 @@ from smarter_dev.bot.proactive.contracts import ControlCommand
 from smarter_dev.bot.proactive.contracts import NotificationEnvelope
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
+from smarter_dev.bot.proactive.fold_cost import fold_pays
 from smarter_dev.bot.proactive.history_store import HistoryUnreadable
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
+from smarter_dev.bot.proactive.history_store import oldest_verbatim_at
 from smarter_dev.bot.proactive.models import build_twopass_model
 from smarter_dev.bot.proactive.models import build_watcher_runner
 from smarter_dev.bot.proactive.models import resolve_agent_model_id
@@ -119,8 +122,9 @@ from smarter_dev.shared.exception_logging import log_exception
 from smarter_dev.shared.proactive_channel_wake import CHANNEL_ENABLED_MAX_AGE
 from smarter_dev.shared.proactive_channel_wake import CHANNEL_ENABLED_STREAM
 from smarter_dev.shared.proactive_channel_wake import ChannelEnabledRequest
-from smarter_dev.shared.retention_policy import AGENT_VERBATIM_IDLE_WINDOW
+from smarter_dev.shared.retention_policy import AGENT_VERBATIM_AGE_FOLD_AT
 from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_SWEEP_TICK
+from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 from smarter_dev.shared.usage_meter import UsageMeter
 
 logger = logging.getLogger(__name__)
@@ -2127,12 +2131,18 @@ async def _sweep_expired_envelopes(run: ProactiveRuntime) -> None:
 async def _compact_idle_guild(
     run: ProactiveRuntime, store: ProactiveHistoryStore, guild_id: int
 ) -> str:
-    """Fold one idle guild history to its memory note; returns the outcome.
+    """Fold one guild history to its memory note; returns the outcome.
 
-    Under the guild's ``wake_lock`` (a wake or a purge in flight finishes
-    first), and only if the history is still idle once the lock is held.
-    A freshly compacted history drops its kept tail without a model call;
-    any other is folded whole by the agent's own model.
+    Two bounds make a history due: it has not been written for the idle
+    window, or its oldest verbatim message is near 24 hours old (a busy guild
+    included). Under the guild's ``wake_lock`` (a wake or a purge in flight
+    finishes first), and only if it is still due once the lock is held. A
+    freshly compacted history drops its kept tail without a model call; any
+    other is folded whole by the agent's own model. An idle fold that would
+    cost more than it saves (``fold_pays``) is skipped, and the history
+    stays verbatim until the age bound folds it, whatever it costs. A
+    summary that fails still drops the verbatim text (``compaction_summarize``
+    falls back to a skim, then to truncation).
     """
     if await _guild_privacy_locked(run, str(guild_id)):
         return "purge running"
@@ -2144,35 +2154,56 @@ async def _compact_idle_guild(
         state = run.guild_state_for(guild_id)
     lock = state.wake_lock if state is not None else contextlib.nullcontext()
     async with lock:
+        now = time.time()
         written_at, fresh = await store.guild_idle_state(guild_id)
-        if written_at is None:
-            return "not indexed"
-        if time.time() - written_at < AGENT_VERBATIM_IDLE_WINDOW.total_seconds():
-            return "written since"
+        idle = (
+            written_at is not None
+            and now - written_at >= PROACTIVE_IDLE_WINDOW.total_seconds()
+        )
+        age_cutoff = now - AGENT_VERBATIM_AGE_FOLD_AT.total_seconds()
+        indexed_age = await store.guild_age(guild_id)
+        if not idle and not (indexed_age is not None and indexed_age <= age_cutoff):
+            return "not indexed" if written_at is None else "written since"
         raw = await store.read_guild_raw(guild_id)
         if not raw:
             await store.forget_idle(guild_id)
+            await store.set_age(guild_id, None)
             return "empty"
         try:
             history = await store.read_guild(guild_id)
         except HistoryUnreadable:
             # Verbatim bytes nobody can use, and no purge can rewrite what it
-            # cannot parse: past the window they are deleted. A loaded runner
+            # cannot parse: past a bound they are deleted. A loaded runner
             # starts empty rather than write its old copy back.
             await store.delete_guild(guild_id)
             if state is not None and state.agent_runner is not None:
                 state.agent_runner.history = []
             return "unreadable deleted"
+        # The age is read from what is stored, not trusted from the index.
+        oldest = oldest_verbatim_at(raw)
+        aged = oldest is not None and oldest <= age_cutoff
+        if not aged:
+            await store.set_age(guild_id, oldest)
+            if not idle:
+                return "written since"
         # The summarising model never reads someone who opted out (#100).
         history = blank_proactive_messages(history)
         if is_summary_only(history):
             await store.forget_idle(guild_id)
+            await store.set_age(guild_id, None)
             return "already summary only"
         note_pair = leading_note_pair(history) if fresh else None
         if note_pair is not None:
             compacted = note_pair
             outcome = "tail dropped"
         else:
+            # The bot's fold is a request of the cold shape: it does not
+            # share a wake's cache, so it is priced as cold.
+            if not aged and not fold_pays(
+                estimated_history_tokens(history), warm=False
+            ):
+                await store.forget_idle(guild_id)
+                return "fold skipped: costs more than it saves"
             spent: dict[str, dict] = {}
             token = _compaction_spent.set(spent)
             try:
@@ -2194,7 +2225,7 @@ async def _compact_idle_guild(
                         operation="agent",
                         usage_by_model=spent,
                     )
-            outcome = "folded"
+            outcome = "folded (aged)" if aged else "folded"
         if await store.read_guild_raw(guild_id) != raw:
             return "written since"
         await store.write_guild_idle_compacted(guild_id, compacted)
@@ -2204,8 +2235,9 @@ async def _compact_idle_guild(
 
 
 async def compact_idle_histories(run: ProactiveRuntime) -> dict[int, str]:
-    """One idle-sweep pass: every guild history unwritten for the idle
-    window becomes its memory note alone, with no verbatim message."""
+    """One sweep pass: every guild history unwritten for the idle window, or
+    whose oldest verbatim message nears 24 hours, becomes its memory note
+    alone (an idle one only when that pays), with no verbatim message."""
     store = run.history_store()
     if store is None:
         return {}
@@ -2214,9 +2246,19 @@ async def compact_idle_histories(run: ProactiveRuntime) -> dict[int, str]:
         # would summarise placeholders. The next tick tries again (#100).
         logger.info("proactive idle compaction deferred: blocked-users list not loaded")
         return {}
-    cutoff = time.time() - AGENT_VERBATIM_IDLE_WINDOW.total_seconds()
+    now = time.time()
+    due = await store.idle_guild_ids(
+        written_before=now - PROACTIVE_IDLE_WINDOW.total_seconds()
+    )
+    due += [
+        guild_id
+        for guild_id in await store.aged_guild_ids(
+            oldest_before=now - AGENT_VERBATIM_AGE_FOLD_AT.total_seconds()
+        )
+        if guild_id not in due
+    ]
     outcomes = {}
-    for guild_id in await store.idle_guild_ids(written_before=cutoff):
+    for guild_id in due:
         try:
             outcomes[guild_id] = await _compact_idle_guild(run, store, guild_id)
         except Exception:  # noqa: BLE001 — one guild must not stop the sweep
@@ -2249,6 +2291,7 @@ async def _idle_compaction_ticker() -> None:
         try:
             if store is not None and not indexed:
                 await store.index_unindexed_guild_histories(now=time.time())
+                await store.index_guild_ages()
                 await store.delete_legacy_channel_histories()
                 indexed = True
             await compact_idle_histories(run)

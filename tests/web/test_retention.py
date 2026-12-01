@@ -21,7 +21,9 @@ from smarter_dev.bot.proactive.redis_queue import (
     SHADOW_STREAM_MAX_ENTRIES,
 )
 from smarter_dev.bot.services.chat_memory import HISTORY_TTL_SECONDS
-from smarter_dev.shared.retention_policy import AGENT_VERBATIM_IDLE_WINDOW
+from smarter_dev.shared.retention_policy import AGENT_VERBATIM_AGE_FOLD_AT
+from smarter_dev.shared.retention_policy import AGENT_VERBATIM_MAX_AGE
+from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 from smarter_dev.shared.retention_policy import IN_FLIGHT_MAX
 from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_SWEEP_TICK
 
@@ -1064,30 +1066,45 @@ class TestDocumentedBehaviour:
         assert f"{HISTORY_TOKEN_LIMIT:,}" in history_row
 
     def test_states_the_proactive_idle_bound_and_its_tick(self, retention_doc):
-        """#89: summary only once the history is idle for the window, checked
-        every tick; the doc's numbers are the constants'."""
+        """#89, #532: summary only once the history is idle for the window,
+        checked every tick; the doc's numbers are the constants'."""
         history_row = table_row(retention_doc, "| Proactive agent history")
-        window_hours = AGENT_VERBATIM_IDLE_WINDOW.total_seconds() / 3600
+        window_minutes = PROACTIVE_IDLE_WINDOW.total_seconds() / 60
         tick_minutes = PROACTIVE_IDLE_SWEEP_TICK.total_seconds() / 60
-        assert window_hours.is_integer() and tick_minutes.is_integer()
-        assert states_hours(history_row, int(window_hours))
+        assert window_minutes.is_integer() and tick_minutes.is_integer()
         assert (
-            f"at most {int(window_hours)} hours and one {int(tick_minutes)}-minute "
+            f"at most {int(window_minutes)} minutes and one {int(tick_minutes)}-minute "
             "tick after the last write"
         ) in history_row
-        assert not re.search(rf"\b(?!{int(window_hours)}\b)\d+ hours idle", history_row)
-        assert "AGENT_VERBATIM_IDLE_WINDOW" in history_row
+        assert f"not been written for {int(window_minutes)} minutes" in history_row
+        assert not re.search(
+            rf"\b(?!{int(window_minutes)}\b)\d+ minutes idle", history_row
+        )
+        assert "PROACTIVE_IDLE_WINDOW" in history_row
         assert "PROACTIVE_IDLE_SWEEP_TICK" in history_row
         assert "no verbatim message" in history_row
         assert "proactive_agent_histories" in history_row
+
+    def test_states_the_24_hour_cap_on_both_agents(self, retention_doc):
+        """#532: no verbatim message outlives the cap, however busy."""
+        cap_hours = int(AGENT_VERBATIM_MAX_AGE.total_seconds() // 3600)
+        fold_at = AGENT_VERBATIM_AGE_FOLD_AT.total_seconds() / 3600
+        assert fold_at == 23.5
+        history_row = table_row(retention_doc, "| Proactive agent history")
+        assert states_hours(history_row, cap_hours)
+        assert "23.5 hours old (`AGENT_VERBATIM_AGE_FOLD_AT`" in history_row
+        assert "AGENT_VERBATIM_MAX_AGE" in history_row
+        assert "a failed summary still drops the verbatim text" in history_row
+        chat_row = table_row(retention_doc, "| Chat agent working history")
+        assert states_hours(chat_row, cap_hours)
+        assert "CHAT_MEMORY_MAX_AGE_SECONDS" in chat_row
 
     def test_conversation_row_states_the_quiet_server_bound(self, retention_doc):
         """#89: the row quoting the notice carries its new bound, and says a
         purge does not restart the clock."""
         row = table_row(
             retention_doc,
-            "| Messages the AI assistant has read: at most 3 hours after the "
-            "server goes quiet |",
+            "| Messages the AI assistant has read: at most 24 hours |",
         )
         assert "A privacy purge's rewrite restarts neither clock" in row
         assert "The chat bot's conversations" not in retention_doc
