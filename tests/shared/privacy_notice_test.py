@@ -96,7 +96,7 @@ def test_no_fact_is_said_twice(notice):
         "message an @admin",
         "indefinitely",
         "at most 6 hours",
-        "at most 3 hours",
+        "at most 24 hours",
         "at most 30 days",
         "within 30 days",
         "30 days after your last visit",
@@ -183,7 +183,7 @@ def test_the_stated_limits_are_the_code_limits(notice):
     assert "Sign-in sessions: 30 days after your last visit." in retention
     # Email sign-ups are self-service once #91 merges.
     assert "Account, subscription records, website content and email sign-ups: until you delete them." in retention
-    assert "Messages the AI assistant has read: at most 3 hours after the server goes quiet." in retention
+    assert "Messages the AI assistant has read: at most 24 hours." in retention
     assert "Your Discord ID, username and activity and participation records: until you ask us to delete them." in retention
     assert "Discord records" not in notice
     assert "Moderation history, usage records and the AI assistant's memory of the server: indefinitely." in retention
@@ -191,15 +191,22 @@ def test_the_stated_limits_are_the_code_limits(notice):
 
 
 def test_the_assistant_drops_what_it_read_within_the_stated_hours():
-    """The 3 hours is the idle window plus one sweep tick, rounded up to whole
-    hours, with the rest of the hour as room for the fold itself. The constants
-    arrive with task #89 (PR 155), so this test fails until that merges; PR 153
-    merges after it."""
+    """The 24 hours is the longest verbatim message either agent keeps: the
+    proactive fold fires ``AGE_MARGIN`` short of it, the chat keys expire at
+    it, and the margin covers a fold's model call (2 minutes per model) and a
+    sweep held up by a running wake or purge."""
+    from smarter_dev.shared.retention_policy import AGENT_VERBATIM_AGE_FOLD_AT
     from smarter_dev.shared.retention_policy import AGENT_VERBATIM_IDLE_WINDOW
+    from smarter_dev.shared.retention_policy import AGENT_VERBATIM_MAX_AGE
     from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_SWEEP_TICK
+    from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 
-    assert AGENT_VERBATIM_IDLE_WINDOW + PROACTIVE_IDLE_SWEEP_TICK <= timedelta(hours=2, minutes=1)
-    assert timedelta(hours=3) - (AGENT_VERBATIM_IDLE_WINDOW + PROACTIVE_IDLE_SWEEP_TICK) >= timedelta(minutes=30)
+    assert AGENT_VERBATIM_MAX_AGE == timedelta(hours=24)
+    assert AGENT_VERBATIM_MAX_AGE - AGENT_VERBATIM_AGE_FOLD_AT == timedelta(hours=3)
+    assert AGENT_VERBATIM_AGE_FOLD_AT + PROACTIVE_IDLE_SWEEP_TICK < AGENT_VERBATIM_MAX_AGE
+    # Both idle windows sit well inside the cap.
+    assert AGENT_VERBATIM_IDLE_WINDOW < AGENT_VERBATIM_MAX_AGE
+    assert PROACTIVE_IDLE_WINDOW < AGENT_VERBATIM_MAX_AGE
 
 
 def test_a_deletion_request_goes_to_the_admins_and_is_done_within_30_days(notice):

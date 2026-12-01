@@ -29,16 +29,35 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from smarter_dev.bot.privacy.gate import blank_model_messages
 from smarter_dev.bot.privacy.gate import redact
 from smarter_dev.shared.retention_policy import AGENT_VERBATIM_IDLE_WINDOW
+from smarter_dev.shared.retention_policy import AGENT_VERBATIM_MAX_AGE
 
 logger = logging.getLogger(__name__)
 
 KEY_PREFIX = "chat_agent"
-# Topic, notes and history all expire this long after their last write: the
-# same idle window the proactive agent's history is folded on.
+# Topic, notes and history all expire this long after their last write, and
+# never later than ``CHAT_MEMORY_MAX_AGE_SECONDS`` after the channel's memory
+# began (``_ttl_ms``): a channel that never goes quiet still loses its
+# verbatim text within a day (#532).
 TOPIC_TTL_SECONDS = int(AGENT_VERBATIM_IDLE_WINDOW.total_seconds())
 NOTES_TTL_SECONDS = int(AGENT_VERBATIM_IDLE_WINDOW.total_seconds())
 HISTORY_TTL_SECONDS = int(AGENT_VERBATIM_IDLE_WINDOW.total_seconds())
+CHAT_MEMORY_MAX_AGE_SECONDS = int(AGENT_VERBATIM_MAX_AGE.total_seconds())
 COUNTER_TTL_SECONDS = int(timedelta(hours=24).total_seconds())
+
+# One write's expiry, in ms: the idle window, cut to what is left of the
+# channel's 24 hours. KEYS[1] is the clock; KEYS[2..] are the channel's memory
+# keys. The clock starts with the first write after every key is gone (and
+# when it is itself missing); it is the one write that sets it, so a key never
+# outlives it. ARGV: cap ms, idle ms.
+_MEMORY_TTL_MS = (
+    "local live = 0 "
+    "for i = 2, #KEYS do if redis.call('exists', KEYS[i]) == 1 then live = 1 end end "
+    "if live == 0 or redis.call('exists', KEYS[1]) == 0 then "
+    "redis.call('set', KEYS[1], '1', 'PX', ARGV[1]) end "
+    "local left = redis.call('pttl', KEYS[1]) "
+    "if left < 1 then left = tonumber(ARGV[1]) end "
+    "return math.min(left, tonumber(ARGV[2]))"
+)
 
 # Held per guild by a privacy purge while it rewrites chat memory; a turn
 # that would read history defers while it exists (see ChannelEngine).
@@ -55,7 +74,7 @@ _REPLACE_IF_UNCHANGED = (
 _WRITE_IF_UNCHANGED = (
     "local current = redis.call('get', KEYS[1]) "
     "if (current == false and ARGV[1] == '') or current == ARGV[1] then "
-    "redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3]) return 1 end return 0"
+    "redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3]) return 1 end return 0"
 )
 _UNCONDITIONAL = object()
 # read_history_versioned's version for a stored history it could not parse.
@@ -92,6 +111,26 @@ class ChatMemory:
     @staticmethod
     def _notes_key(channel_id: int) -> str:
         return f"{KEY_PREFIX}:{channel_id}:notes"
+
+    @staticmethod
+    def _born_key(channel_id: int) -> str:
+        return f"{KEY_PREFIX}:{channel_id}:born"
+
+    async def _ttl_ms(self, channel_id: int, idle_seconds: int) -> int:
+        """Milliseconds a write to this channel's memory may live."""
+        return int(
+            await self._redis.eval(
+                _MEMORY_TTL_MS,
+                5,
+                self._born_key(channel_id),
+                self._history_key(channel_id),
+                self._topic_key(channel_id),
+                self._topic_ts_key(channel_id),
+                self._notes_key(channel_id),
+                CHAT_MEMORY_MAX_AGE_SECONDS * 1000,
+                idle_seconds * 1000,
+            )
+        )
 
     @staticmethod
     def _counter_key(channel_id: int) -> str:
@@ -146,9 +185,10 @@ class ChatMemory:
         # The agent's own words, but never a blocked person's id (#100).
         text = redact(text)
         now = datetime.now(UTC).isoformat()
+        ttl_ms = await self._ttl_ms(channel_id, TOPIC_TTL_SECONDS)
         pipe = self._redis.pipeline()
-        pipe.set(self._topic_key(channel_id), text, ex=TOPIC_TTL_SECONDS)
-        pipe.set(self._topic_ts_key(channel_id), now, ex=TOPIC_TTL_SECONDS)
+        pipe.set(self._topic_key(channel_id), text, px=ttl_ms)
+        pipe.set(self._topic_ts_key(channel_id), now, px=ttl_ms)
         await pipe.execute()
 
     async def get_notes(self, channel_id: int) -> str | None:
@@ -168,7 +208,8 @@ class ChatMemory:
         if await self._unreadable(self._notes_key(channel_id)):
             return
         text = redact(text)
-        await self._redis.set(self._notes_key(channel_id), text, ex=NOTES_TTL_SECONDS)
+        ttl_ms = await self._ttl_ms(channel_id, NOTES_TTL_SECONDS)
+        await self._redis.set(self._notes_key(channel_id), text, px=ttl_ms)
 
     async def clear_notes(self, channel_id: int) -> None:
         await self._redis.delete(self._notes_key(channel_id))
@@ -225,10 +266,9 @@ class ChatMemory:
         # Someone who opted out while the engagement ran leaves only the
         # placeholder behind in what is kept for the next turn (#100).
         payload = ModelMessagesTypeAdapter.dump_json(blank_model_messages(messages))
+        ttl_ms = await self._ttl_ms(channel_id, HISTORY_TTL_SECONDS)
         if expected_raw is _UNCONDITIONAL:
-            await self._redis.set(
-                self._history_key(channel_id), payload, ex=HISTORY_TTL_SECONDS
-            )
+            await self._redis.set(self._history_key(channel_id), payload, px=ttl_ms)
             return True
         return bool(
             await self._redis.eval(
@@ -237,7 +277,7 @@ class ChatMemory:
                 self._history_key(channel_id),
                 expected_raw or b"",
                 payload,
-                HISTORY_TTL_SECONDS,
+                ttl_ms,
             )
         )
 

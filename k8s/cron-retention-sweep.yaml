@@ -5,6 +5,12 @@
 #     contexts), stamping content_purged_at
 #   - keeps the rows themselves: timestamps, token counts, cost, decisions
 #   - hard-deletes expired 5-hour agent web-search previews
+#   - first of all, scrubs any proactive agent history row in
+#     proactive_agent_histories whose oldest verbatim message is 21 h 45 min old
+#     (PROACTIVE_HISTORY_SCRUB_AT) down to its memory note, so verbatim text
+#     there ends inside the 24 h cap even if the proactive worker never folded it.
+#     The 10-minute activeDeadlineSeconds below is part of that arithmetic
+#     (docs/data-retention.md, Proactive agent history).
 #
 # Runs hourly so the real worst-case physical retention is 5-6h, inside the
 # 6-hour in-flight bound (IN_FLIGHT_MAX). Search previews become inaccessible
@@ -29,9 +35,15 @@ spec:
             # The sweep is idempotent, so a retry is always safe; the next
             # hourly run heals anything a failed run left behind.
             backoffLimit: 2
-            # Headroom for the first run, which has to work through all the
-            # history that predates the sweep. Steady state is seconds.
-            activeDeadlineSeconds: 1800
+            # The whole Job, pod start included, ends at 10 minutes. Real runs
+            # take under a minute (36-45 s on 2026-12-01). The 10 minutes is
+            # the allowance in the proactive-history arithmetic
+            # (``scrub_proactive_histories``, the sweep's first step, lands
+            # within it of the tick), and it also means a Job never still runs
+            # at the next tick, so ``Forbid`` does not skip a run because of
+            # a slow one. The sweep commits per table and is idempotent, so a
+            # run cut short is finished by the next one.
+            activeDeadlineSeconds: 600
             ttlSecondsAfterFinished: 86400
             template:
                 metadata:

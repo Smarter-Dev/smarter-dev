@@ -34,7 +34,7 @@ Smarter Dev LLC ("we") operates the Smarter Dev Discord server, its bot and our 
 - Server logs, error reports, security events, rate limits and caches: at most 30 days.
 - Sign-in sessions: 30 days after your last visit.
 - Account, subscription records, website content and email sign-ups: until you delete them.
-- Messages the AI assistant has read: at most 3 hours after the server goes quiet.
+- Messages the AI assistant has read: at most 24 hours.
 - Your Discord ID, username and activity and participation records: until you ask us to delete them.
 - Moderation history, usage records and the AI assistant's memory of the server: indefinitely.
 
