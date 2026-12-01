@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from smarter_dev.bot.agents.chat_compaction import KEEP_RECENT_CHARS
 from smarter_dev.bot.proactive.agent import (
@@ -25,7 +26,13 @@ from smarter_dev.shared.retention_policy import AGENT_VERBATIM_AGE_FOLD_AT
 from smarter_dev.shared.retention_policy import AGENT_VERBATIM_MAX_AGE
 from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 from smarter_dev.shared.retention_policy import IN_FLIGHT_MAX
+from smarter_dev.shared.retention_policy import PROACTIVE_HISTORY_SCRUB_AT
 from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_SWEEP_TICK
+from smarter_dev.shared.retention_policy import (
+    RETENTION_JOB_DEADLINE,
+    RETENTION_SWEEP_PERIOD,
+)
+from smarter_dev.bot.proactive.history_store import oldest_verbatim_at
 
 from smarter_dev.web.models import (
     CONTENT_RETENTION_WINDOW,
@@ -41,13 +48,14 @@ from smarter_dev.web.models import (
     HandlerRun,
     HelpConversation,
     ModerationAction,
+    ProactiveAgentHistory,
     ChannelHandler,
 )
 from smarter_dev.shared import message_content
 from smarter_dev.shared.message_content import MESSAGE_CONTENT_PLACEHOLDER
 from smarter_dev.web import retention
 from smarter_dev.web.handler_fire_context import FIRE_CONTEXT_TTL_SECONDS
-from smarter_dev.web.retention import SCRUBBERS, run_retention_sweep
+from smarter_dev.web.retention import SCRUBBERS, proactive_history_checksum, run_retention_sweep
 from smarter_dev.web.worker_retention import WORKER_RETENTION
 
 NOW = datetime(2026, 7, 26, 12, 0, tzinfo=UTC)
@@ -956,6 +964,224 @@ IN_FLIGHT_HOURS = int(IN_FLIGHT_MAX.total_seconds() // 3600)
 HANDLER_LINT_MODULE = REPO_ROOT / "smarter_dev" / "web" / "handler_lint.py"
 
 
+# -- the proactive history's recovery copy (#532) --------------------------------
+
+# A history the proactive worker produced (note pair, thinking, a tool call and
+# its return, two wakes); proactive-agent carries the same file and pins the same
+# hexes. The oldest verbatim message is 2026-11-30 09:00 UTC.
+WORKER_HISTORY = json.loads(
+    (Path(__file__).parent.parent / "fixtures" / "proactive_worker_history_v1.json")
+    .read_text()
+)
+WORKER_HISTORY_CHECKSUM = (
+    "e14aa95fd6271ee4f90b457cc36808183f4863d4f16e0e4bdc819797a4ac77c7"
+)
+NOTE_PAIR_CHECKSUM = "09109bc7d760a797586cd87c5a945023f8c468d0e2f4fa9208a1684d2e6af6cb"
+EMPTY_CHECKSUM = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+OLDEST = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
+
+
+async def _history_row(session, history, *, revision=7, guild_id="111"):
+    session.add(
+        ProactiveAgentHistory(
+            guild_id=guild_id,
+            revision=revision,
+            history=history,
+            checksum=proactive_history_checksum(history),
+        )
+    )
+    await session.flush()
+
+
+async def _history_rows(session):
+    session.expire_all()
+    return {
+        row.guild_id: row
+        for row in (await session.execute(select(ProactiveAgentHistory))).scalars()
+    }
+
+
+class TestProactiveHistoryScrub:
+    def test_the_checksum_is_the_workers_on_a_history_it_produced(self):
+        assert proactive_history_checksum(WORKER_HISTORY) == WORKER_HISTORY_CHECKSUM
+        assert proactive_history_checksum(WORKER_HISTORY[:2]) == NOTE_PAIR_CHECKSUM
+        assert proactive_history_checksum([]) == EMPTY_CHECKSUM
+        # Non-ASCII is not escaped and key order does not matter.
+        assert proactive_history_checksum([{"b": "é", "a": 1}]) == (
+            proactive_history_checksum([{"a": 1, "b": "é"}])
+        )
+        assert '"é"' in json.dumps(["é"], ensure_ascii=False)
+
+    def test_the_age_reader_reads_what_the_worker_writes(self):
+        assert oldest_verbatim_at(WORKER_HISTORY) == OLDEST.timestamp()
+        assert oldest_verbatim_at(WORKER_HISTORY[:2]) is None
+
+    async def test_a_row_past_the_scrub_age_keeps_only_its_note_pair(
+        self, db_session
+    ):
+        await _history_row(db_session, WORKER_HISTORY)
+
+        result = await run_retention_sweep(
+            db_session, now=OLDEST + PROACTIVE_HISTORY_SCRUB_AT + timedelta(minutes=1)
+        )
+
+        assert result.counts["proactive_agent_histories"] == 1
+        row = (await _history_rows(db_session))["111"]
+        assert row.history == WORKER_HISTORY[:2]
+        assert "Miso" not in json.dumps(row.history)
+        assert row.checksum == NOTE_PAIR_CHECKSUM
+        assert row.revision == 8  # one up, never more: see the docstring
+        assert row.schema_version == 1
+
+    async def test_a_row_under_the_scrub_age_is_untouched(self, db_session):
+        await _history_row(db_session, WORKER_HISTORY)
+
+        result = await run_retention_sweep(
+            db_session, now=OLDEST + PROACTIVE_HISTORY_SCRUB_AT - timedelta(minutes=1)
+        )
+
+        assert result.counts["proactive_agent_histories"] == 0
+        row = (await _history_rows(db_session))["111"]
+        assert row.history == WORKER_HISTORY
+        assert (row.revision, row.checksum) == (7, WORKER_HISTORY_CHECKSUM)
+
+    async def test_a_row_with_no_verbatim_message_is_untouched(self, db_session):
+        await _history_row(db_session, WORKER_HISTORY[:2])
+        await _history_row(db_session, [], guild_id="222")
+
+        result = await run_retention_sweep(db_session, now=OLDEST + timedelta(days=30))
+
+        assert result.counts["proactive_agent_histories"] == 0
+        rows = await _history_rows(db_session)
+        assert rows["111"].history == WORKER_HISTORY[:2]
+        assert rows["111"].revision == rows["222"].revision == 7
+
+    async def test_a_history_with_no_note_pair_is_scrubbed_to_nothing(
+        self, db_session
+    ):
+        await _history_row(db_session, WORKER_HISTORY[2:])
+
+        await run_retention_sweep(db_session, now=OLDEST + timedelta(hours=23))
+
+        row = (await _history_rows(db_session))["111"]
+        assert row.history == []
+        assert row.checksum == EMPTY_CHECKSUM
+        assert row.revision == 8
+
+    async def test_only_the_old_guilds_row_is_scrubbed(self, db_session):
+        await _history_row(db_session, WORKER_HISTORY, guild_id="111")
+        newer = json.loads(json.dumps(WORKER_HISTORY).replace("2026-11-30T09", "2026-11-30T20"))
+        await _history_row(db_session, newer, guild_id="222")
+
+        result = await run_retention_sweep(db_session, now=OLDEST + timedelta(hours=23))
+
+        assert result.counts["proactive_agent_histories"] == 1
+        rows = await _history_rows(db_session)
+        assert rows["111"].history == WORKER_HISTORY[:2]
+        assert rows["222"].history == newer
+
+    async def test_a_write_that_lands_first_wins_and_the_row_waits_for_next_hour(
+        self, db_session
+    ):
+        """The update is conditional on the revision it read: a worker flush or
+        a purge in between is not overwritten."""
+        await _history_row(db_session, WORKER_HISTORY)
+        newer = [*WORKER_HISTORY[:2], WORKER_HISTORY[4]]
+
+        class Racing:
+            def __init__(self, inner):
+                self.inner, self.raced = inner, False
+
+            async def execute(self, statement, *args, **kwargs):
+                result = await self.inner.execute(statement, *args, **kwargs)
+                if not self.raced:
+                    self.raced = True
+                    await self.inner.execute(
+                        update(ProactiveAgentHistory).values(
+                            revision=9,
+                            history=newer,
+                            checksum=proactive_history_checksum(newer),
+                        )
+                    )
+                return result
+
+        count = await retention.scrub_proactive_histories(
+            Racing(db_session), OLDEST + timedelta(hours=23)
+        )
+
+        assert count == 0
+        row = (await _history_rows(db_session))["111"]
+        assert (row.revision, row.history) == (9, newer)
+
+    async def test_the_scrub_runs_before_everything_that_can_run_long(
+        self, db_session, monkeypatch
+    ):
+        order: list[str] = []
+        real_scrub = retention.scrub_proactive_histories
+
+        async def scrub(session, now):
+            order.append("histories")
+            return await real_scrub(session, now)
+
+        async def redact(session, cutoff, now):
+            order.append("redact")
+            return 0
+
+        monkeypatch.setattr(retention, "scrub_proactive_histories", scrub)
+        monkeypatch.setattr(retention, "redact_bot_words", redact)
+
+        await run_retention_sweep(db_session, now=NOW)
+
+        assert order == ["histories", "redact"]
+
+    def test_the_worst_case_age_of_a_verbatim_message_is_under_24_hours(self):
+        """The arithmetic behind "at most 24 hours" for the Postgres copy (the
+        worker's repo pins the same numbers for its side)."""
+        debounce = timedelta(seconds=5)
+        worker_fold_done = (
+            AGENT_VERBATIM_AGE_FOLD_AT
+            + PROACTIVE_IDLE_SWEEP_TICK
+            + timedelta(seconds=120)  # the summary's bound
+            + timedelta(seconds=600)  # a busy fence
+            + debounce
+        )
+        assert AGENT_VERBATIM_AGE_FOLD_AT == timedelta(hours=21)
+        assert PROACTIVE_HISTORY_SCRUB_AT == timedelta(hours=21, minutes=45)
+        assert worker_fold_done < PROACTIVE_HISTORY_SCRUB_AT
+        # One skipped run is budgeted: two periods, then the Job's whole life.
+        skipped_runs = 1
+        scrub_lands = (
+            PROACTIVE_HISTORY_SCRUB_AT
+            + (1 + skipped_runs) * RETENTION_SWEEP_PERIOD
+            + RETENTION_JOB_DEADLINE
+        )
+        assert scrub_lands == timedelta(hours=23, minutes=55)
+        assert scrub_lands < AGENT_VERBATIM_MAX_AGE
+        assert AGENT_VERBATIM_MAX_AGE - scrub_lands >= timedelta(minutes=5)
+
+    def test_the_cron_runs_hourly_and_cannot_overlap_itself(self):
+        manifest = (
+            Path(__file__).parent.parent.parent / "k8s" / "cron-retention-sweep.yaml"
+        ).read_text()
+        assert 'schedule: "0 * * * *"' in manifest
+        assert RETENTION_SWEEP_PERIOD == timedelta(hours=1)
+        assert "concurrencyPolicy: Forbid" in manifest
+
+    def test_the_cron_ends_a_job_at_the_allowance_the_arithmetic_uses(self):
+        """The 10 minutes in the 23 h 55 min sum is enforced, not assumed: the
+        CronJob's ``activeDeadlineSeconds`` ends the Job at it, and it is far
+        enough under the period that a Job never holds ``Forbid`` into the next
+        tick."""
+        manifest = (
+            Path(__file__).parent.parent.parent / "k8s" / "cron-retention-sweep.yaml"
+        ).read_text()
+        found = re.search(r"^\s+activeDeadlineSeconds:\s*(\d+)\s*$", manifest, re.M)
+        assert found is not None
+        deadline = timedelta(seconds=int(found.group(1)))
+        assert deadline == RETENTION_JOB_DEADLINE
+        assert deadline < RETENTION_SWEEP_PERIOD
+
+
 def states_hours(text: str, hours: int) -> bool:
     """Whether ``text`` states a duration of ``hours`` in either spelling.
 
@@ -1089,12 +1315,30 @@ class TestDocumentedBehaviour:
         """#532: no verbatim message outlives the cap, however busy."""
         cap_hours = int(AGENT_VERBATIM_MAX_AGE.total_seconds() // 3600)
         fold_at = AGENT_VERBATIM_AGE_FOLD_AT.total_seconds() / 3600
-        assert fold_at == 23.5
+        assert fold_at == 21
         history_row = table_row(retention_doc, "| Proactive agent history")
         assert states_hours(history_row, cap_hours)
-        assert "23.5 hours old (`AGENT_VERBATIM_AGE_FOLD_AT`" in history_row
+        assert "21 hours old (`AGENT_VERBATIM_AGE_FOLD_AT`" in history_row
+        # The Postgres copy's backstop and the one stated exception.
+        assert "scrub_proactive_histories" in history_row
+        assert "PROACTIVE_HISTORY_SCRUB_AT" in history_row
+        assert "21 hours 45 minutes" in history_row
+        assert "23 hours 55 minutes" in history_row
+        assert "not budgeted" not in history_row
+        assert "`activeDeadlineSeconds` is 600" in history_row
+        assert "While the proactive worker is down" in history_row or (
+            "while the worker is down" in history_row
+        )
+        assert "first sweep after it starts" in history_row
+        assert "in every case" not in history_row
         assert "AGENT_VERBATIM_MAX_AGE" in history_row
         assert "a failed summary still drops the verbatim text" in history_row
+        notice_row = table_row(
+            retention_doc, "| Messages the AI assistant has read: at most 24 hours |"
+        )
+        assert "in every case" not in notice_row
+        assert "21 hours old" in notice_row
+        assert "PROACTIVE_HISTORY_SCRUB_AT" in notice_row
         chat_row = table_row(retention_doc, "| Chat agent working history")
         assert states_hours(chat_row, cap_hours)
         assert "CHAT_MEMORY_MAX_AGE_SECONDS" in chat_row

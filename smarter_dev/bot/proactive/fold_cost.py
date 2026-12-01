@@ -26,11 +26,22 @@ does not come, are left out, so the rule errs towards keeping history.
 
 A skipped fold leaves the history verbatim; the 24-hour age cap
 (``compact_idle_histories``) still folds it, whatever it costs. The
-proactive-agent worker carries the same
-numbers (``proactive_agent/fold_cost.py``); a test in each repo pins the same
-table of sizes to the same answer. The bot's own fold is a request of the
-cold shape (no tools, no message breakpoint), so its sweep asks with
-``warm=False``; the worker's, which shares the wake's cache, asks warm.
+proactive-agent worker carries a copy of this module
+(``proactive_agent/fold_cost.py``). The warm half is the same in both, and a
+test in each repo pins the same warm sizes to the same answer. The cold half
+differs on purpose, and each repo's test pins its own number (here 6,041; the
+worker's is 12,286):
+
+- The worker's fold is the wake's own request (same tools, same instructions)
+  plus the compaction prompt. When the cache is gone it is sent with no cache
+  breakpoints at all, so the whole request, S + H + P, is billed as input:
+  (S + H + P) * input + (N + T) * output. That is the worst case, also right
+  when the cache is only partly gone.
+- This module's fold is a request of the cold shape that sends no tools and no
+  instructions, so it has no S to pay for. P is priced at the write rate, which
+  is the conservative side of the two; the sweep asks with ``warm=False``,
+  while the worker, which shares the wake's cache, asks warm when the last
+  write is recent and cold otherwise.
 """
 
 from __future__ import annotations

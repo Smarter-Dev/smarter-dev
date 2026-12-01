@@ -202,7 +202,7 @@ def test_the_assistant_drops_what_it_read_within_the_stated_hours():
     from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 
     assert AGENT_VERBATIM_MAX_AGE == timedelta(hours=24)
-    assert AGENT_VERBATIM_MAX_AGE - AGENT_VERBATIM_AGE_FOLD_AT >= timedelta(minutes=30)
+    assert AGENT_VERBATIM_MAX_AGE - AGENT_VERBATIM_AGE_FOLD_AT == timedelta(hours=3)
     assert AGENT_VERBATIM_AGE_FOLD_AT + PROACTIVE_IDLE_SWEEP_TICK < AGENT_VERBATIM_MAX_AGE
     # Both idle windows sit well inside the cap.
     assert AGENT_VERBATIM_IDLE_WINDOW < AGENT_VERBATIM_MAX_AGE

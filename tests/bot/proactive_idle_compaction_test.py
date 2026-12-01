@@ -499,7 +499,13 @@ async def test_a_big_enough_idle_history_is_folded_by_the_real_rule(
 
 
 def test_the_bot_and_the_worker_price_a_fold_the_same():
-    """The worker (proactive-agent ``fold_cost.py``) prices the same table."""
+    """The worker (proactive-agent ``fold_cost.py``) prices the same warm table.
+
+    The cold tables differ on purpose (the module's docstring says why): the
+    worker's cold fold carries the tools and instructions and is sent with no
+    cache breakpoints, so it breaks even at 12,286 tokens (its test pins that);
+    this fold carries neither and breaks even at 6,041.
+    """
     from smarter_dev.bot.proactive.fold_cost import break_even_tokens
     from smarter_dev.bot.proactive.fold_cost import fold_pays
 
