@@ -66,7 +66,7 @@ data:
   MODERATION_ACTING_DAILY_REQUESTS: "1500"
 
   # Discord voice message configuration
-  VOICE_TTS_MODEL: "gemini-2.5-flash-preview-tts"
+  VOICE_TTS_MODEL: "gemini-3.8-flash-tts"
   VOICE_TTS_VOICE: "Kore"
   VOICE_TTS_SAMPLE_RATE: "24000"
   VOICE_TTS_CHANNELS: "1"
