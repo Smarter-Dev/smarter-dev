@@ -955,3 +955,289 @@ async def test_the_forum_opens_up_to_the_moment_submissions_close(db_session, di
     assert (await launch.set_up_jam(db_session, jam, _END)).ok
 
     assert discord.overwrites[forum_id] == [_OPEN]
+
+
+# -- the showcase forum closes when no jam is taking entries -------------------
+
+_AFTER = _END + timedelta(seconds=1)
+_RETRY = launch.CLOSE_RETRY_EVERY
+
+
+async def _open_forum(db_session, discord) -> str:
+    """Make the shared pieces; the showcase forum is open, as after a launch."""
+    assert (await launch.set_up_shared(db_session, GUILD)).ok
+    setup = await store.get_or_create_setup(db_session, GUILD)
+    forum_id = setup.showcase_channel_id
+    await db_session.commit()
+    discord.calls.clear()
+    return forum_id
+
+
+def _writes(discord: FakeDiscord) -> int:
+    return len(discord.created("set_channel_overwrite"))
+
+
+async def test_the_forum_closes_when_the_jam_stops_taking_entries(db_session, discord):
+    forum_id = await _open_forum(db_session, discord)
+    jam = await _seed(db_session, launched_at=START)
+
+    assert await launch.close_idle_showcases(db_session, _END) == []
+    assert discord.calls == []
+
+    [outcome] = await launch.close_idle_showcases(db_session, _AFTER)
+
+    assert outcome == launch.ShowcaseOutcome(guild_id=GUILD, changed=True, error=None)
+    assert discord.overwrites[forum_id] == [_CLOSED]
+    jam = await _fresh(db_session, jam)
+    assert _when(jam.showcase_closed_at) == _AFTER
+    assert _when(jam.showcase_close_tried_at) == _AFTER
+
+
+async def test_the_forum_is_closed_once_and_not_on_every_poll(db_session, discord):
+    forum_id = await _open_forum(db_session, discord)
+    await _seed(db_session, launched_at=START)
+    await launch.close_idle_showcases(db_session, _AFTER)
+    # An administrator opens it again by hand; that is theirs to decide.
+    discord.overwrites[forum_id] = [dict(_OPEN)]
+    discord.calls.clear()
+
+    for later in (_MINUTE, _RETRY, timedelta(days=30)):
+        assert await launch.close_idle_showcases(db_session, _AFTER + later) == []
+
+    assert discord.calls == []
+    assert discord.overwrites[forum_id] == [_OPEN]
+
+
+async def test_a_forum_already_closed_is_noted_without_a_write(db_session, discord):
+    forum_id = await _closed_forum(db_session, discord)
+    discord.calls.clear()
+    jam = await _seed(db_session, launched_at=START)
+    discord.overwrites[forum_id] = [dict(_CLOSED)]
+
+    [outcome] = await launch.close_idle_showcases(db_session, _AFTER)
+
+    assert outcome.ok and not outcome.changed
+    assert _writes(discord) == 0
+    assert _when((await _fresh(db_session, jam)).showcase_closed_at) == _AFTER
+    assert await launch.close_idle_showcases(db_session, _AFTER + _RETRY) == []
+
+
+@pytest.mark.parametrize("second_launched", [True, False])
+async def test_the_forum_stays_open_while_another_jam_takes_entries(
+    db_session, discord, second_launched
+):
+    forum_id = await _open_forum(db_session, discord)
+    first = await _seed(db_session, launched_at=START)
+    # Starts before the first closes and closes a week after it. A jam that
+    # has started keeps the forum open even before its launch has worked.
+    second = await _seed(
+        db_session,
+        name="Second Jam",
+        tag_name="Second Jam",
+        starts_at=_END - timedelta(days=1),
+        submissions_close_at=_END + timedelta(days=7),
+        launched_at=_END - timedelta(days=1) if second_launched else None,
+    )
+
+    assert await launch.close_idle_showcases(db_session, _AFTER) == []
+    assert await launch.close_idle_showcases(db_session, _AFTER + _RETRY) == []
+    assert discord.calls == []
+    assert (await _fresh(db_session, first)).showcase_closed_at is None
+
+    last = _END + timedelta(days=7, seconds=1)
+    [outcome] = await launch.close_idle_showcases(db_session, last)
+
+    assert outcome.changed
+    assert discord.overwrites[forum_id] == [_CLOSED]
+    assert _writes(discord) == 1
+    assert _when((await _fresh(db_session, first)).showcase_closed_at) == last
+    closed_at = _when((await _fresh(db_session, second)).showcase_closed_at)
+    assert closed_at == (last if second_launched else None)
+    assert await launch.close_idle_showcases(db_session, last + _RETRY) == []
+
+
+async def test_a_jam_found_taking_entries_under_the_lock_keeps_the_forum_open(
+    db_session, discord
+):
+    """The check made again under the lock, as with a launch."""
+    await _open_forum(db_session, discord)
+    await _seed(db_session, launched_at=START)
+    await _seed(
+        db_session,
+        name="Second Jam",
+        tag_name="Second Jam",
+        starts_at=_END,
+        submissions_close_at=_END + timedelta(days=7),
+    )
+
+    assert await launch._close_showcase(db_session, GUILD, _AFTER) is None
+
+    assert discord.calls == []
+
+
+async def test_a_guild_whose_jam_never_launched_is_left_alone(db_session, discord):
+    forum_id = await _open_forum(db_session, discord)
+    jam = await _seed(db_session)
+
+    assert await launch.close_idle_showcases(db_session, _AFTER) == []
+    assert await launch._close_showcase(db_session, GUILD, _AFTER) is None
+
+    assert discord.calls == []
+    assert discord.overwrites.get(forum_id, []) == []
+    assert (await _fresh(db_session, jam)).showcase_close_tried_at is None
+
+
+@pytest.mark.parametrize("with_setup", [True, False])
+async def test_nothing_is_asked_of_discord_for_a_forum_that_does_not_exist(
+    db_session, discord, with_setup
+):
+    if with_setup:
+        db_session.add(make_setup(showcase_channel_id=None))
+    jam = await _seed(db_session, launched_at=START)
+
+    [outcome] = await launch.close_idle_showcases(db_session, _AFTER)
+
+    assert outcome.ok and not outcome.changed
+    assert discord.calls == [] and discord.runs == 0
+    assert _when((await _fresh(db_session, jam)).showcase_closed_at) == _AFTER
+    assert await launch.close_idle_showcases(db_session, _AFTER + _RETRY) == []
+
+
+async def test_a_close_that_fails_is_tried_again_later_until_it_works(
+    db_session, discord, caplog
+):
+    forum_id = await _open_forum(db_session, discord)
+    jam = await _seed(db_session, launched_at=START)
+    discord.fail["set_channel_overwrite"] = discord_error(403)
+
+    [outcome] = await launch.close_idle_showcases(db_session, _AFTER)
+
+    assert not outcome.ok and not outcome.changed
+    assert "Manage Permissions and Create Posts" in outcome.error
+    assert outcome.error in caplog.text
+    jam = await _fresh(db_session, jam)
+    assert jam.showcase_closed_at is None
+    assert _when(jam.showcase_close_tried_at) == _AFTER
+    assert discord.overwrites.get(forum_id, []) == []
+
+    # Not on every poll.
+    discord.fail.clear()
+    almost = _AFTER + _RETRY - timedelta(seconds=1)
+    assert await launch.close_idle_showcases(db_session, almost) == []
+    assert discord.overwrites.get(forum_id, []) == []
+
+    [outcome] = await launch.close_idle_showcases(db_session, _AFTER + _RETRY)
+
+    assert outcome.ok and outcome.changed
+    assert discord.overwrites[forum_id] == [_CLOSED]
+    assert _when((await _fresh(db_session, jam)).showcase_closed_at) == _AFTER + _RETRY
+
+
+async def test_a_close_without_a_bot_token_fails_with_that_reason(db_session, discord):
+    await _open_forum(db_session, discord)
+    jam = await _seed(db_session, launched_at=START)
+
+    with patch(_CLIENT, side_effect=DiscordAdminError("no token")):
+        [outcome] = await launch.close_idle_showcases(db_session, _AFTER)
+
+    assert outcome.error == "The Discord bot token is not configured."
+    assert (await _fresh(db_session, jam)).showcase_closed_at is None
+
+
+async def test_one_guild_that_breaks_does_not_stop_the_next(db_session, discord):
+    await _open_forum(db_session, discord)
+    assert (await launch.set_up_shared(db_session, _OTHER_GUILD)).ok
+    mine = await _seed(db_session, launched_at=START)
+    theirs = await _seed(db_session, guild_id=_OTHER_GUILD, launched_at=START)
+    real = launch.close_showcase
+
+    async def broken_for_the_first(client, setup):
+        if setup.guild_id == GUILD:
+            raise RuntimeError("boom")
+        return await real(client, setup)
+
+    with patch.object(launch, "close_showcase", broken_for_the_first):
+        outcomes = await launch.close_idle_showcases(db_session, _AFTER)
+
+    assert [(o.guild_id, o.ok, o.changed) for o in outcomes] == [
+        (GUILD, False, False),
+        (_OTHER_GUILD, True, True),
+    ]
+    assert "unexpected error" in outcomes[0].error
+    mine, theirs = await _fresh(db_session, mine), await _fresh(db_session, theirs)
+    # The broken one waits its turn like any failed try.
+    assert mine.showcase_closed_at is None
+    assert _when(mine.showcase_close_tried_at) == _AFTER
+    assert _when(theirs.showcase_closed_at) == _AFTER
+
+
+async def test_a_database_failure_while_closing_is_survived(db_session, discord):
+    await _open_forum(db_session, discord)
+    jam = await _seed(db_session, launched_at=START)
+
+    with patch.object(launch.store, "get_setup", side_effect=RuntimeError("boom")):
+        assert await launch.close_idle_showcases(db_session, _AFTER) == []
+    with patch.object(launch, "_guilds_to_close", side_effect=RuntimeError("boom")):
+        assert await launch.close_idle_showcases(db_session, _AFTER) == []
+
+    assert (await _fresh(db_session, jam)).showcase_closed_at is None
+    # The session still works, and the next poll closes the forum.
+    [outcome] = await launch.close_idle_showcases(db_session, _AFTER)
+    assert outcome.changed
+
+
+async def test_two_polls_at_once_close_the_forum_once(db_session, test_engine, discord):
+    forum_id = await _open_forum(db_session, discord)
+    await _seed(db_session, launched_at=START)
+
+    async with AsyncSession(test_engine, expire_on_commit=False) as other:
+        results = await asyncio.gather(
+            launch.close_idle_showcases(db_session, _AFTER),
+            launch.close_idle_showcases(other, _AFTER + timedelta(seconds=1)),
+        )
+
+    assert sorted(len(outcomes) for outcomes in results) == [0, 1]
+    assert _writes(discord) == 1
+    assert discord.overwrites[forum_id] == [_CLOSED]
+
+
+async def test_a_jam_whose_deadline_is_moved_later_closes_the_forum_again(
+    db_session, discord
+):
+    forum_id = await _open_forum(db_session, discord)
+    jam = await _seed(db_session, launched_at=START)
+    await launch.close_idle_showcases(db_session, _AFTER)
+    # The deadline moves a week on and the forum is opened for it.
+    jam.submissions_close_at = _END + timedelta(days=7)
+    await db_session.commit()
+    discord.overwrites[forum_id] = [dict(_OPEN)]
+
+    assert await launch.close_idle_showcases(db_session, _AFTER + _MINUTE) == []
+    assert (await _fresh(db_session, jam)).showcase_closed_at is None
+    assert discord.overwrites[forum_id] == [_OPEN]
+
+    last = _END + timedelta(days=7, seconds=1)
+    [outcome] = await launch.close_idle_showcases(db_session, last)
+
+    assert outcome.changed
+    assert discord.overwrites[forum_id] == [_CLOSED]
+
+
+async def test_a_launch_opens_the_forum_the_last_jam_closed(db_session, discord):
+    forum_id = await _open_forum(db_session, discord)
+    await _seed(db_session, launched_at=START)
+    await launch.close_idle_showcases(db_session, _AFTER)
+    start = _END + timedelta(days=30)
+    await _seed(
+        db_session,
+        name="Next Jam",
+        tag_name="Next Jam",
+        starts_at=start,
+        submissions_close_at=start + timedelta(days=7),
+    )
+
+    [outcome] = await launch.launch_due_jams(db_session, start)
+    closes = await launch.close_idle_showcases(db_session, start)
+
+    assert outcome.ok and closes == []
+    assert discord.overwrites[forum_id] == [_OPEN]
