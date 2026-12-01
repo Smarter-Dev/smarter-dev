@@ -261,6 +261,41 @@ _patch_provider(
     ),
 )
 
+# Gemini 3.8 Flash TTS (Discord voice messages; replaces
+# gemini-2.5-flash-preview-tts, which Google shuts down on 2026-12-18).
+# Rates per Google's Gemini API pricing page (https://aistudio.google.com/docs/pricing,
+# Standard tier, read 2026-12-01): text input $0.50/M and audio output $9.00/M
+# through 2026-12-31, doubling to $1.00/$18.00 on 2027-01-01. Audio output is
+# 25 tokens per second of audio.
+# Placed ahead of the library on purpose: genai-prices has no TTS entry for this
+# id, so its "gemini-3.8-flash" prefix would price it at the chat model's rates.
+_patch_provider(
+    "google",
+    types.ModelInfo(
+        id="gemini-3.8-flash-tts",
+        match=types.ClauseStartsWith(starts_with="gemini-3.8-flash-tts"),
+        prices=[
+            types.ConditionalPrice(
+                constraint=None,
+                prices=types.ModelPrice(
+                    input_mtok=Decimal("0.50"),
+                    output_mtok=Decimal("9.00"),
+                ),
+            ),
+            types.ConditionalPrice(
+                constraint=types.StartDateConstraint(
+                    start_date=datetime.date(2027, 1, 1)
+                ),
+                prices=types.ModelPrice(
+                    input_mtok=Decimal("1.00"),
+                    output_mtok=Decimal("18.00"),
+                ),
+            ),
+        ],
+    ),
+    ahead_of_library=True,
+)
+
 # GPT-5.5 — official legacy rate. Retired for GPT-6 Sol on 2026-09-24; kept
 # for the usage rows it wrote. Long-context requests above 272K input
 # tokens receive a 2x input / 1.5x output multiplier that cannot be separated

@@ -45,7 +45,7 @@ Discord voice messages use Gemini TTS directly:
 
 | Environment Variable | Default | Purpose |
 |----------------------|---------|---------|
-| `VOICE_TTS_MODEL` | `gemini-2.5-flash-preview-tts` | Gemini TTS model for voice messages |
+| `VOICE_TTS_MODEL` | `gemini-3.8-flash-tts` | Gemini TTS model for voice messages |
 | `VOICE_TTS_VOICE` | `Kore` | Gemini prebuilt TTS voice |
 | `VOICE_MAX_INPUT_CHARS` | `800` | Maximum response text sent to TTS |
 | `VOICE_WORDS_PER_MINUTE` | `150` | Estimated speaking rate for voice response word budget |
