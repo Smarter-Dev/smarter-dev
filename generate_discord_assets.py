@@ -644,6 +644,11 @@ def generate_icon(theme=None):
     brain_layer.paste(brain, (bx, by), brain)
 
     if theme is not None:
+        # same hat as the banner; it is part of the logo layer so it holds still
+        # while traces and snow animate
+        brain_layer = theme_banner_hat(brain_layer, 0, 0, brain_layer,
+                                       dx=theme["icon_hat_dx"],
+                                       scale=theme["icon_hat_scale"])
         return theme_icon_finish(traces, brain_layer, theme)
 
     # Render frames
@@ -691,8 +696,13 @@ CHRISTMAS = {
     "grid_tint": XMAS_GREEN,
     "trace_brightness": 1.7,
     "dev": PRIMARY_CYAN,
-    "icon_brain_scale": 0.76,
-    "icon_brain_dy": -16,
+    "icon_brain_scale": 0.67,
+    "icon_brain_dy": 0,
+    # the hat is worn off to the right: the tilted brim covers the glyph's top
+    # right corner and the top edge up to it, and stops short of the top-left
+    # corner (banner placement is dx=0, scale=1.0)
+    "icon_hat_dx": 13,
+    "icon_hat_scale": 0.9,
     "icon_trace_alpha": 0.85,
 }
 
@@ -797,8 +807,9 @@ def theme_icon_finish(traces, brain_layer, theme):
                           trace_alpha=theme["icon_trace_alpha"])
         flake_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
         _draw_flakes(ImageDraw.Draw(flake_layer), flakes, f, total, S, S)
-        frame = Image.alpha_composite(frame, flake_layer)
         frame = Image.alpha_composite(frame, brain_layer)
+        # snow falls in front of the logo and its hat, as it does on the banner
+        frame = Image.alpha_composite(frame, flake_layer)
         frame.alpha_composite(pile, (0, pile_y))
         sp = ImageDraw.Draw(frame)
         for sx, sph in sparkles:               # twinkle on the crest, loops cleanly
@@ -851,14 +862,18 @@ def _santa_hat(size):
     return im.resize((size, int(size * 0.9)), Image.Resampling.LANCZOS)
 
 
-def theme_banner_hat(img, bx, by, brain):
-    """Santa hat sized to the logo glyph, brim on its top edge, tilted like it's worn."""
+def theme_banner_hat(img, bx, by, brain, dx=0, scale=1.0):
+    """Santa hat sized to the logo glyph, brim on its top edge, tilted like it's worn.
+
+    `dx` (px) and `scale` nudge the hat sideways / widen it; the defaults are the
+    banner's placement, so the banner output does not depend on them.
+    """
     l, t, r, _b = brain.split()[3].point(lambda v: 255 if v > 110 else 0).getbbox()
     gw = r - l
-    hat = _santa_hat(int(gw * 1.0)).rotate(-10, expand=True,
-                                           resample=Image.Resampling.BICUBIC)
+    hat = _santa_hat(int(gw * scale)).rotate(-10, expand=True,
+                                             resample=Image.Resampling.BICUBIC)
     # brim sits ~85% of the way down the hat image; overlap the glyph top by a few px
-    x = bx + l + gw // 2 - hat.width // 2 + 3
+    x = bx + l + gw // 2 - hat.width // 2 + 3 + dx
     y = by + t - int(hat.height * 0.80) + 10
     img.alpha_composite(hat, (x, y))
     return img
