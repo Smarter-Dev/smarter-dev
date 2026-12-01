@@ -102,9 +102,14 @@ def _is_kind(channel: DiscordChannel, key: str) -> bool:
     An administrator may turn #jam-news into an Announcement channel; it is
     still the news channel.
     """
+    return is_kind_type(channel.type, key)
+
+
+def is_kind_type(channel_type: int, key: str) -> bool:
+    """Whether a channel of this Discord type can be the jam channel ``key``."""
     if key == "news":
-        return channel.type in (_TEXT, _NEWS)
-    return channel.type == _CHANNEL_TYPES[key]
+        return channel_type in (_TEXT, _NEWS)
+    return channel_type == _CHANNEL_TYPES[key]
 
 
 def _why(exc: Exception, permission: str) -> str:
