@@ -644,6 +644,9 @@ def generate_icon(theme=None):
     brain_layer.paste(brain, (bx, by), brain)
 
     if theme is not None:
+        # same hat as the banner; it is part of the logo layer so it holds still
+        # while traces and snow animate
+        brain_layer = theme_banner_hat(brain_layer, 0, 0, brain_layer)
         return theme_icon_finish(traces, brain_layer, theme)
 
     # Render frames
@@ -691,8 +694,8 @@ CHRISTMAS = {
     "grid_tint": XMAS_GREEN,
     "trace_brightness": 1.7,
     "dev": PRIMARY_CYAN,
-    "icon_brain_scale": 0.76,
-    "icon_brain_dy": -16,
+    "icon_brain_scale": 0.67,
+    "icon_brain_dy": 0,
     "icon_trace_alpha": 0.85,
 }
 
@@ -797,8 +800,9 @@ def theme_icon_finish(traces, brain_layer, theme):
                           trace_alpha=theme["icon_trace_alpha"])
         flake_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
         _draw_flakes(ImageDraw.Draw(flake_layer), flakes, f, total, S, S)
-        frame = Image.alpha_composite(frame, flake_layer)
         frame = Image.alpha_composite(frame, brain_layer)
+        # snow falls in front of the logo and its hat, as it does on the banner
+        frame = Image.alpha_composite(frame, flake_layer)
         frame.alpha_composite(pile, (0, pile_y))
         sp = ImageDraw.Draw(frame)
         for sx, sph in sparkles:               # twinkle on the crest, loops cleanly
