@@ -206,8 +206,13 @@ class JamLaunchController(Controller):
 
         A launch that failed is a 200 like one that worked: ``ok`` is false
         and ``error`` says why. It is tried again on a later call.
+
+        The same call closes the showcase forum of a guild whose jams have
+        all stopped taking entries, after the launches so that a jam starting
+        now keeps it open. ``showcases`` says how each went, in the same way.
         """
         outcomes = await launch.launch_due_jams(db_session)
+        closes = await launch.close_idle_showcases(db_session)
         return {
             "launches": [
                 {
@@ -217,7 +222,16 @@ class JamLaunchController(Controller):
                     "error": outcome.error,
                 }
                 for outcome in outcomes
-            ]
+            ],
+            "showcases": [
+                {
+                    "guild_id": close.guild_id,
+                    "ok": close.ok,
+                    "closed": close.changed,
+                    "error": close.error,
+                }
+                for close in closes
+            ],
         }
 
 

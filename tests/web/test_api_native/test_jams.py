@@ -497,11 +497,15 @@ async def _started_jam(db_session, message: str | None = "We are open!"):
     return jam
 
 
+# What ``/api/jam-launches/run`` answers when there was nothing to do.
+_NOTHING = {"launches": [], "showcases": []}
+
+
 def test_running_the_launches_with_no_jam_does_nothing(client, discord):
     response = client.post("/api/jam-launches/run")
 
     assert response.status_code == 200
-    assert response.json() == {"launches": []}
+    assert response.json() == _NOTHING
     assert discord.calls == []
 
 
@@ -518,9 +522,10 @@ async def test_a_started_jam_is_launched_and_its_message_handed_out_once(
     assert first.json() == {
         "launches": [
             {"jam_id": str(jam.id), "guild_id": GUILD, "ok": True, "error": None}
-        ]
+        ],
+        "showcases": [],
     }
-    assert second.json() == {"launches": []}
+    assert second.json() == _NOTHING
     await db_session.refresh(jam)
     setup = await store.get_setup(db_session, GUILD)
     assert jam.launched_at is not None
@@ -548,8 +553,88 @@ async def test_a_launch_that_fails_is_a_200_that_says_why(client, db_session, di
     assert item["ok"] is False
     assert "Could not read the server's channels and roles" in item["error"]
     # Not tried again within the minute, and the message is held.
-    assert client.post("/api/jam-launches/run").json() == {"launches": []}
+    assert client.post("/api/jam-launches/run").json() == _NOTHING
     assert client.post("/api/jam-messages/claim").json() == {"messages": []}
+
+
+_SEND = 1 << 11
+
+
+async def _ended_jam(db_session, **overrides):
+    """A launched jam whose submissions closed a moment ago, and its setup."""
+    now = datetime.now(UTC)
+    values = {
+        "starts_at": now - timedelta(days=30),
+        "submissions_close_at": now - timedelta(seconds=5),
+        "launched_at": now - timedelta(days=30),
+    }
+    values.update(overrides)
+    jam = make_jam(**values)
+    db_session.add_all([jam, make_setup()])
+    await db_session.commit()
+    return jam
+
+
+async def test_the_same_call_closes_the_showcase_forum_once(
+    client, db_session, discord
+):
+    jam = await _ended_jam(db_session)
+
+    first = client.post("/api/jam-launches/run")
+    discord.overwrites["14"] = []
+    second = client.post("/api/jam-launches/run")
+
+    assert first.json() == {
+        "launches": [],
+        "showcases": [{"guild_id": GUILD, "ok": True, "closed": True, "error": None}],
+    }
+    [(_, channel_id, written, _)] = discord.created("set_channel_overwrite")
+    assert channel_id == "14"
+    assert written == {"id": GUILD, "type": 0, "allow": "0", "deny": str(_SEND)}
+    # Done once: an administrator who opens it again is not overruled.
+    assert second.json() == _NOTHING
+    assert discord.overwrites["14"] == []
+    await db_session.refresh(jam)
+    assert jam.showcase_closed_at is not None
+
+
+async def test_a_forum_that_cannot_be_closed_is_a_200_and_breaks_nothing_else(
+    client, db_session, discord
+):
+    jam = await _ended_jam(db_session)
+    other = make_jam(
+        guild_id="222222222222222222",
+        starts_at=datetime.now(UTC) - timedelta(seconds=5),
+        submissions_close_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    db_session.add(other)
+    await db_session.commit()
+    discord.fail["set_channel_overwrite"] = discord_error(403)
+
+    response = client.post("/api/jam-launches/run")
+
+    assert response.status_code == 200
+    body = response.json()
+    # The other guild's jam launched on the same call.
+    assert [(item["jam_id"], item["ok"]) for item in body["launches"]] == [
+        (str(other.id), True)
+    ]
+    [close] = body["showcases"]
+    assert (close["guild_id"], close["ok"], close["closed"]) == (GUILD, False, False)
+    assert "Manage Permissions and Create Posts" in close["error"]
+    # Not tried again on the next poll, and the bot's other work goes on.
+    assert client.post("/api/jam-launches/run").json() == _NOTHING
+    assert {work["jam_id"] for work in _work(client)} == {str(jam.id), str(other.id)}
+    assert client.post(f"/api/jam-work/{jam.id}/teams-closed").status_code == 200
+
+
+async def test_a_jam_still_taking_entries_keeps_the_forum_open(
+    client, db_session, discord
+):
+    await _open_jam(db_session, launched_at=datetime.now(UTC) - timedelta(days=1))
+
+    assert client.post("/api/jam-launches/run").json() == _NOTHING
+    assert discord.calls == []
 
 
 async def test_a_bot_that_never_asks_for_launches_still_gets_scheduled_messages(

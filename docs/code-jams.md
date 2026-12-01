@@ -155,7 +155,7 @@ The bot needs these permissions. A bot with Administrator has all of them.
 | Showcase forum | Manage Channels | The launch adds the jam's two tags to the forum. |
 | Showcase forum | Manage Threads | The bot puts the jam's tags on each entry (the tags are moderator-only). |
 | Showcase forum | Read Message History | The bot finds entries it missed and counts reactions. |
-| Showcase forum | Manage Permissions | The launch opens the forum for new posts (see "The showcase forum between jams"). |
+| Showcase forum | Manage Permissions | The launch opens the forum for new posts, and it is closed when submissions close (see "The showcase forum between jams"). |
 | Showcase forum | Create Posts | The same step: Discord lets the bot change only a permission it has itself. |
 
 The bot's own role must also be above the `Jammer` role in the server's role
@@ -191,36 +191,70 @@ One jam is open at a time, and the next jam reuses the same channels and role.
 
 ### The showcase forum between jams
 
-To stop new showcase posts while no jam is running, deny `@everyone` "Create
-Posts" on the showcase forum. Leave "Send Messages in Threads and Posts"
-alone, so members can still reply to the entries that are there.
+The showcase forum takes new posts only while a jam is taking entries: from
+its start until submissions close. The launch opens it and the end of
+submissions closes it, both by themselves.
 
-The launch opens the forum again. As its last step, once the tags exist, it
-takes that one deny off `@everyone` in the showcase forum. The permission
-becomes neutral, not allowed, so the server's roles decide as they do in any
-channel. Nothing else changes: replies, the other permissions of `@everyone`
-and every other role's or member's settings stay as they are. A forum that is
-not closed is left alone.
+"Closed" means `@everyone` is denied "Create Posts" on the showcase forum. In
+a forum that permission is Send Messages; replying is a different one, "Send
+Messages in Threads and Posts", and is never touched, so members can still
+reply to the entries that are there. Opening and closing change that one
+permission of `@everyone` on that one forum. The other permissions of
+`@everyone`, and every other role's or member's settings, stay as they are.
 
-It is a launch step like the others. If Discord refuses, the reason is kept
-on the jam's page, the launch message is held, and the launch is tried again
-a minute later. "Finish setup" opens the forum too, but only while the jam is
-taking entries: from its start until submissions close.
+**Opening.** As its last step, once the tags exist, the launch takes the deny
+off. The permission becomes neutral, not allowed, so the server's roles decide
+as they do in any channel. A forum that is not closed is left alone. It is a
+launch step like the others. If Discord refuses, the reason is kept on the
+jam's page, the launch message is held, and the launch is tried again a minute
+later. "Finish setup" opens the forum too, but only while the jam is taking
+entries.
 
-For this the bot needs Manage Permissions in the showcase forum. Discord also
+**Closing.** When a jam's submission deadline passes and no other jam in the
+server is taking entries, the web app adds the deny, within about a minute.
+
+- With two jams that overlap, the forum stays open until the later one's
+  deadline. A jam that has started counts even if its launch has not worked
+  yet.
+- It is done once per deadline. If an administrator opens the forum again
+  afterwards, it stays open until the next jam's deadline.
+- Only a jam that launched closes the forum. A server whose jams never
+  launched is left alone, and so is a server with no showcase forum.
+- A forum that is already closed is not written to. If `@everyone` was
+  explicitly allowed "Create Posts" there, that allow is removed, because
+  Discord lets an allow win over a deny in the same place. The next launch
+  leaves it neutral.
+- If Discord refuses, nothing else is affected: launches, messages, team
+  closing and vote counting go on. The reason is in the web app's log (`guild
+  <id>: Closing the showcase forum for new posts: ...`) and it is tried again
+  every 5 minutes until it works. To close it by hand meanwhile, deny
+  `@everyone` "Create Posts" on the forum; the next try then finds it closed
+  and stops.
+- Moving a jam's deadline later after the forum closed does not open it. Press
+  "Finish setup" on the jam, or remove the deny by hand. The forum closes
+  again when the new deadline passes.
+- Jams whose deadline had already passed when this was deployed do not close
+  anything.
+
+**What the bot needs.** Manage Permissions in the showcase forum. Discord also
 lets a bot change only a permission the bot itself has in that channel, and
 the deny on `@everyone` takes "Create Posts" from the bot as well. So give
 the bot's own role (or the bot member) "Create Posts" and "Manage
 Permissions" on the showcase forum. A bot with Administrator needs neither.
 
-The forum is not closed again when submissions close; an administrator does
-that by hand.
+**How it runs.** The bot's half-minute poll (`POST /api/jam-launches/run`)
+runs the launches and then the closing, both in the web app and both under
+the same per-server lock, so a forum is never closed just after another jam's
+launch opened it. The answer lists each close under `showcases`. Two columns
+on the jam keep track: `showcase_closed_at` (done for this jam) and
+`showcase_close_tried_at` (the last try).
 
 Deploys: the web app and the bot do not restart at the same moment. A bot
 that cannot reach the launch step (an older web app, an error, a timeout)
 logs it and still posts scheduled messages. An older bot never asks for
 launches, so jams and launch messages wait until the new bot runs; scheduled
-messages are not affected.
+messages are not affected. Closing needs no new bot: it rides on the call the
+bot already makes.
 
 ## Commands
 

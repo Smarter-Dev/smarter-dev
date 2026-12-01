@@ -154,7 +154,8 @@ NEEDS: tuple[Need, ...] = (
         "showcase",
         MANAGE_ROLES,
         "Manage Permissions",
-        "the launch opens the forum for new posts",
+        "the launch opens the forum for new posts, and it is closed when "
+        "submissions close",
     ),
     Need(
         "showcase",

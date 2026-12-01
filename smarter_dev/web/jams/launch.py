@@ -19,6 +19,10 @@ Two things differ. It is not claimed until ``launched_at`` is set
 before the jam's pieces exist. And its send time is the jam's start until the
 launch, then the launch itself, so a launch that took hours of retries still
 posts it instead of finding it too late to send.
+
+The launch opens the showcase forum for new posts. The same poll closes it
+again (:func:`close_idle_showcases`) once no jam in the guild is taking
+entries: see "Closing the showcase forum" below.
 """
 
 from __future__ import annotations
@@ -31,21 +35,26 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import delete
+from sqlalchemy import exists
 from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from smarter_dev.web.discord_admin_client import DiscordAdminError
 from smarter_dev.web.discord_admin_client import get_admin_discord_client
 from smarter_dev.web.jams import store
 from smarter_dev.web.jams.discord_setup import JamDiscordClient
 from smarter_dev.web.jams.discord_setup import JamSetupReport
+from smarter_dev.web.jams.discord_setup import ShowcaseClose
+from smarter_dev.web.jams.discord_setup import close_showcase
 from smarter_dev.web.jams.discord_setup import run_jam_setup
 from smarter_dev.web.models import JAM_MESSAGE_LAUNCH
 from smarter_dev.web.models import Jam
+from smarter_dev.web.models import JamDiscordSetup
 from smarter_dev.web.models import JamMessage
 
 logger = logging.getLogger(__name__)
@@ -315,6 +324,194 @@ async def _record_unexpected(
     except Exception:  # noqa: BLE001 - the next poll tries the launch again anyway
         logger.exception("jam %s: could not record the failed launch", jam_id)
         await session.rollback()
+
+
+# -- Closing the showcase forum -----------------------------------------------
+#
+# The launch opens the showcase forum for new posts; this closes it when the
+# last jam taking entries in the guild passes its submission deadline. It
+# denies @everyone "Create Posts" there and changes nothing else.
+#
+# It is done once per deadline. ``showcase_closed_at`` on each jam says it was
+# done for that jam, so an administrator who opens the forum afterwards is not
+# overruled on the next poll. Only a jam that launched counts, so nothing is
+# closed in a guild this code never launched a jam in. A try that fails is
+# logged and made again ``CLOSE_RETRY_EVERY`` later; it never touches the
+# launches, the messages or the bot's other work.
+#
+# It runs here, in the web app, and not in the bot, so that it holds the same
+# guild lock as a launch: a forum is never closed after another jam's launch
+# has opened it.
+
+# A failed try at closing the forum is made again this long after it.
+CLOSE_RETRY_EVERY = timedelta(minutes=5)
+
+_CLOSE_UNEXPECTED = (
+    "Closing the showcase forum stopped on an unexpected error. "
+    "The web app's log has it."
+)
+
+
+@dataclass(frozen=True)
+class ShowcaseOutcome:
+    """What one try at closing a guild's showcase forum did."""
+
+    guild_id: str
+    # Whether Discord was changed. False when the forum was already closed
+    # or is not there, and when the try failed.
+    changed: bool
+    error: str | None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+def _awaits_close(jam: Jam, now: datetime) -> bool:
+    """Whether the forum is still to be closed after this jam."""
+    return (
+        jam.launched_at is not None
+        and jam.showcase_closed_at is None
+        and now > store.as_utc(jam.submissions_close_at)
+    )
+
+
+def _close_is_due(jam: Jam, now: datetime) -> bool:
+    tried = jam.showcase_close_tried_at
+    return tried is None or now - store.as_utc(tried) >= CLOSE_RETRY_EVERY
+
+
+async def close_idle_showcases(
+    session: AsyncSession, now: datetime | None = None
+) -> list[ShowcaseOutcome]:
+    """Close the showcase forum of each guild whose jams all stopped taking entries.
+
+    Safe to call as often as the bot likes, and never raises: closing is done
+    once per deadline and a failed try at most once per
+    :data:`CLOSE_RETRY_EVERY`. With ``now`` left out, each guild is judged by
+    the clock as it is once its lock is held.
+    """
+    outcomes: list[ShowcaseOutcome] = []
+    try:
+        guild_ids = await _guilds_to_close(session, now or datetime.now(UTC))
+    except Exception:  # noqa: BLE001 - tried again on the next poll
+        logger.exception("could not look for showcase forums to close")
+        await _roll_back(session)
+        return outcomes
+    for guild_id in guild_ids:
+        try:
+            outcome = await _close_showcase(session, guild_id, now)
+        except Exception:  # noqa: BLE001 - one guild's failure never stops the others
+            logger.exception("guild %s: closing the showcase forum failed", guild_id)
+            await _roll_back(session)
+            continue
+        if outcome is None:
+            continue
+        outcomes.append(outcome)
+        if outcome.error:
+            logger.warning("guild %s: %s", guild_id, outcome.error)
+        elif outcome.changed:
+            logger.info("guild %s: showcase forum closed for new posts", guild_id)
+    return outcomes
+
+
+async def _roll_back(session: AsyncSession) -> None:
+    try:
+        await session.rollback()
+    except Exception:  # noqa: BLE001 - the request is over either way
+        logger.exception("could not roll back after a failed showcase close")
+
+
+async def _guilds_to_close(session: AsyncSession, now: datetime) -> list[str]:
+    """The guilds with a deadline passed, nothing taking entries, and a try due."""
+    taking_entries = (Jam.starts_at <= now) & (Jam.submissions_close_at >= now)
+    # A jam taking entries again, because its dates were moved, starts over:
+    # the forum is closed when its new deadline passes.
+    await session.execute(
+        update(Jam)
+        .where(
+            taking_entries,
+            or_(
+                Jam.showcase_closed_at.is_not(None),
+                Jam.showcase_close_tried_at.is_not(None),
+            ),
+        )
+        .values(showcase_closed_at=None, showcase_close_tried_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    other = aliased(Jam)
+    result = await session.execute(
+        select(Jam.guild_id)
+        .where(
+            Jam.launched_at.is_not(None),
+            Jam.showcase_closed_at.is_(None),
+            Jam.submissions_close_at < now,
+            or_(
+                Jam.showcase_close_tried_at.is_(None),
+                Jam.showcase_close_tried_at <= now - CLOSE_RETRY_EVERY,
+            ),
+            # Not read on every poll while another jam keeps the forum open.
+            ~exists().where(
+                other.guild_id == Jam.guild_id,
+                other.starts_at <= now,
+                other.submissions_close_at >= now,
+            ),
+        )
+        .distinct()
+        .order_by(Jam.guild_id)
+    )
+    return list(result.scalars())
+
+
+async def _close_showcase(
+    session: AsyncSession, guild_id: str, now: datetime | None
+) -> ShowcaseOutcome | None:
+    """Close one guild's forum if that is still due once its lock is held."""
+    async with store.guild_lock(session, guild_id):
+        try:
+            # After the wait for the lock: a launch that held it may have
+            # opened the forum for a jam that started meanwhile.
+            now = now or datetime.now(UTC)
+            result = await session.execute(
+                select(Jam)
+                .where(Jam.guild_id == guild_id)
+                .execution_options(populate_existing=True)
+            )
+            jams = list(result.scalars())
+            waiting = [jam for jam in jams if _awaits_close(jam, now)]
+            if (
+                not waiting
+                # A started jam keeps the forum open whether or not it has
+                # launched yet: its launch is about to open it.
+                or any(is_taking_entries(jam, now) for jam in jams)
+                or not any(_close_is_due(jam, now) for jam in waiting)
+            ):
+                return None
+            closed = await _try_close(await store.get_setup(session, guild_id))
+            for jam in waiting:
+                jam.showcase_close_tried_at = now
+                if closed.error is None:
+                    jam.showcase_closed_at = now
+        finally:
+            await session.commit()
+    return ShowcaseOutcome(
+        guild_id=guild_id, changed=closed.changed, error=closed.error
+    )
+
+
+async def _try_close(setup: JamDiscordSetup | None) -> ShowcaseClose:
+    if setup is None or not setup.showcase_channel_id:
+        # No forum, so nothing to close and nothing to ask Discord.
+        return ShowcaseClose()
+    client = _client()
+    if client is None:
+        return ShowcaseClose(error=_NO_TOKEN)
+    try:
+        return await close_showcase(client, setup)
+    except Exception:  # noqa: BLE001 - recorded as a failed try, made again later
+        logger.exception("guild %s: closing the showcase forum", setup.guild_id)
+        return ShowcaseClose(error=_CLOSE_UNEXPECTED)
 
 
 # -- The launch message -------------------------------------------------------
