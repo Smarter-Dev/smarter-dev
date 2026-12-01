@@ -8,7 +8,7 @@ prompt.
 
 Usage:
     python scripts/image_palette_samples.py
-Needs GEMINI_API_KEY or GOOGLE_API_KEY in the environment.
+Needs OPENAI_API_KEY in the environment (a key allowed to request images).
 """
 
 from __future__ import annotations
@@ -166,8 +166,8 @@ def build_html(results: list[dict], model: str) -> str:
 
 
 async def main() -> int:
-    if not get_credential("gemini"):
-        print("No Gemini API key (IN8OID) — cannot run.")
+    if not get_credential("openai"):
+        print("No OpenAI API key (IRBCKR) — cannot run.")
         return 1
     model = os.getenv(MODEL_ENV_VAR, DEFAULT_MODEL)
     os.makedirs(OUT_DIR, exist_ok=True)
