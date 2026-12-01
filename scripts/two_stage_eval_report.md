@@ -148,38 +148,7 @@ The question(s) in front of you, exactly as asked:
 
 ## voice-request
 
-_An explicit voice-message request that REFERENCES the bot's own prior reply ("say that back"). Exercises send_voice AND the comprehensive-brief fix — the worker must carry the referenced prior message into the brief so the writer has something to repeat._
-
-**Conversation**
-
-> **bob:** @smarterbot what's the vibe for today
-> **smarterbot:** Bright and a little caffeinated — good day to ship something small.
-> **➡ bob: @smarterbot haha say that back to me as a voice message**
-
-**Brief prompt the worker produced** (piped into the writer)
-
-```text
-Write your reply in english.
-
-What people said:
-- bob asked smarterbot to say the previous message back as a voice message ("Bright and a little caffeinated — good day to ship something small.")
-
-The question(s) in front of you, exactly as asked:
-- "@smarterbot haha say that back to me as a voice message"
-
-The person explicitly asked for a voice message. Alongside your written message, also produce a short spoken-form voice_summary — a few natural, conversational sentences meant to be heard, not read.
-```
-
-**Writer's generated Discord message**
-
-> Bright and a little caffeinated — good day to ship something small. 🔊
-
-**Voice summary:** Bright and a little caffeinated — good day to ship something small.
-
-| Model | In | Out | Cache read | Cache write |
-| --- | ---: | ---: | ---: | ---: |
-| Worker (small) | 2084 | 367 | 0 | 0 |
-| Writer (large) | 654 | 51 | 0 | 0 |
+_Recorded output removed: this run predates the removal of voice output from the chatbot, so it showed a voice brief and a voice summary that the chatbot no longer produces. Its tokens remain in the totals above. Rerun `scripts/two_stage_eval.py` to regenerate the section._
 
 ## not-directed
 

@@ -13,7 +13,7 @@ Usage:
 
     agent = get_writer_agent(primary_model_id, reasoning_level)
     result = await agent.run(build_writer_prompt(brief))
-    output = result.output  # WriterOutput (message, voice_summary)
+    output = result.output  # WriterOutput (message)
 """
 
 from __future__ import annotations
