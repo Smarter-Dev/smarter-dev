@@ -27,15 +27,13 @@ def _engine(create_message: AsyncMock) -> ChannelEngine:
     bot.rest = MagicMock()
     bot.rest.create_message = create_message
 
-    async def _noop_voice(*a, **k):
-        return None
 
     async def _noop_deactivate(_):
         return None
 
     return ChannelEngine(
         bot=bot, channel_id=42, guild_id=99,
-        voice_send=_noop_voice, on_deactivate=_noop_deactivate,
+        on_deactivate=_noop_deactivate,
     )
 
 

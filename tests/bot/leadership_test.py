@@ -1426,7 +1426,7 @@ class _Engine:
         from smarter_dev.bot.services.chat_engine import ChannelEngine
 
         self.engine = ChannelEngine(
-            bot=Mock(), channel_id=channel_id, guild_id=1, voice_send=Mock(), on_deactivate=Mock()
+            bot=Mock(), channel_id=channel_id, guild_id=1, on_deactivate=Mock()
         )
 
         async def run_once(*, first_activation: bool) -> bool:

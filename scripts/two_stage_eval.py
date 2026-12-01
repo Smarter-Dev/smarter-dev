@@ -317,7 +317,6 @@ class ScenarioResult:
     stayed_silent: bool = False
     brief_prompt: str | None = None  # what the small model outputs, piped to the large model
     writer_message: str | None = None
-    writer_voice_summary: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -388,7 +387,6 @@ async def run_scenario(
 
     result.writer.tokens = TokenUse.from_usage(writer_run.usage)
     result.writer_message = writer_run.output.message
-    result.writer_voice_summary = writer_run.output.voice_summary
     return result
 
 
@@ -474,9 +472,6 @@ def build_report(results: list[ScenarioResult], worker_label: str, writer_label:
             for para in (result.writer_message or "").split("\n"):
                 lines.append(f"> {para}" if para else ">")
             lines.append("")
-            if result.writer_voice_summary:
-                lines.append(f"**Voice summary:** {result.writer_voice_summary}")
-                lines.append("")
 
         lines.append("| Model | In | Out | Cache read | Cache write |")
         lines.append("| --- | ---: | ---: | ---: | ---: |")

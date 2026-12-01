@@ -1,5 +1,11 @@
 name: voice-request
 note: >
+  A voice-message request that REFERENCES the bot's own prior reply ("say that
+  back"). The chatbot no longer sends voice, so the writer should answer in
+  text (repeating the prior line is fine) without claiming audio was sent.
+
+me: voice-request
+note: >
   An explicit voice-message request that REFERENCES the bot's own prior reply
   ("say that back"). Exercises send_voice AND the comprehensive-brief fix — the
   worker must carry the referenced prior message into the brief so the writer
