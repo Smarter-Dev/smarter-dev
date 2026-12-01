@@ -791,10 +791,11 @@ def test_the_haiku_prompt_counts_the_summary_question_not_the_policy_line():
     assert summed.index(summary_line) < summed.index(classifier.PROMO_POLICY)
 
 
-async def test_the_dm_check_never_moves_a_promo_ad_off_jev():
-    """#540: "Message me on Instagram" passes the DM rule's text gate, but a
-    Haiku-only label beside the promotion question would move it from Jev to
-    Haiku. The promotion rule owns the message; the DM check is not asked."""
+async def test_the_dm_question_rides_in_the_promo_request_on_jev():
+    """#540: "Message me on Instagram" passes the DM rule's text gate. Jev
+    answers the DM question, in the promotion request when there is one (and
+    in a request of its own for the first post, which has no promotion
+    question yet): nothing here goes to Haiku."""
     posts = _two_channels(DANNIE, PROMO)
     case = replace(
         _case(DANNIE, posts, FIRST, {PROMOTIONAL_SPAM: (True, 0.94)}),
@@ -804,10 +805,9 @@ async def test_the_dm_check_never_moves_a_promo_ad_off_jev():
 
     await h.judge(*posts)
 
-    # The first post, alone, is only a possible DM request (Haiku, one
-    # label); the copy's promotion question stays on Jev, with no DM label.
-    assert len(h.calls.jev) == 1
-    assert h.calls.jev[0]["fields"] == [PROMOTIONAL_SPAM]
-    assert len(h.calls.haiku) == 1
-    assert '"promotional_spam"' not in h.calls.haiku[0]
+    assert [c["fields"] for c in h.calls.jev] == [
+        ["dm_request"],
+        ["dm_request", "promotional_spam"],
+    ]
+    assert h.calls.haiku == []
     assert {p.message_id for p in posts} <= h.deleted()

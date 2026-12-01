@@ -442,10 +442,25 @@ def dm_request_gate(facts: MessageFacts) -> bool:
     return _DM_REQUEST_GATE.search(facts.content) is not None
 
 
+def dm_context(facts: MessageFacts) -> tuple[str, ...]:
+    """What the DM-request question is shown beside the message (#540): the
+    message it replies to and where it was posted. Presented, not judged: the
+    model decides whether the DM is solicited. The replied-to text is another
+    member's: on one line, so it cannot pass for a context line of its own."""
+    return (
+        (
+            "a reply to " + " ".join(facts.reply_to.split())
+            if facts.reply_to
+            else "not a reply"
+        ),
+        "posted in a thread" if facts.in_thread else "posted in a channel",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class DmRequestReview:
     """A message the text gate passed, to be answered by the ``dm_request``
-    label: does it ask readers to DM/PM its author?
+    label: is it an unsolicited or unwanted request to take things to DMs?
 
     Only a confident yes does anything: the message is removed and, with
     ``warn``, the member is warned (:data:`DM_REQUEST_WARNING`) on mod history

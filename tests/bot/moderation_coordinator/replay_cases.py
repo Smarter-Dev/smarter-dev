@@ -158,6 +158,8 @@ def say(
     attachments: tuple[Attachment, ...] = (),
     message_id: str | None = None,
     is_edit: bool = False,
+    reply_to: str | None = None,
+    in_thread: bool = False,
 ) -> MessageFacts:
     _message_salt[0] += 1
     return MessageFacts(
@@ -173,6 +175,8 @@ def say(
         attachments=attachments,
         revision="edit:x" if is_edit else "create",
         is_edit=is_edit,
+        reply_to=reply_to,
+        in_thread=in_thread,
     )
 
 

@@ -113,8 +113,13 @@ RULE_HELP = {
     mp.BUMP_CHANNEL: "Members' messages in the Disboard bump channel: removed. "
     "These channels are the rule; none listed is no bump channel.",
     mp.MASS_MENTION: "@everyone/@here from a member, outside code: removed.",
-    mp.DM_REQUEST: "A member's message asking others to DM them (the classifier "
-    "decides): removed, and the member is warned.",
+    mp.DM_REQUEST: "A member's message asking others to DM them, when the "
+    "classifier decides it is unsolicited or unwanted (it sees the message "
+    "being replied to): removed, and the member is warned. The warning counts as a "
+    "prior sanction: for 30 days a later confirmed scam is a 24 h timeout "
+    "rather than a warning, and for a day the member is high-risk. The check "
+    "shares each author's budget of 5 checks per 10 minutes and the server's "
+    "daily cap with the scam checks.",
 }
 SIGNAL_TITLES = {
     mp.SIGNAL_SCAM_LINK: "Scam link",

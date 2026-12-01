@@ -50,7 +50,6 @@ from smarter_dev.bot.moderation_coordinator.decide import decide
 from smarter_dev.bot.moderation_coordinator.decide import enforceable
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
-from smarter_dev.bot.moderation_coordinator.model import HAIKU_LABELS
 from smarter_dev.bot.moderation_coordinator.model import PROMOTIONAL_SPAM
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import TIMEOUT
@@ -202,6 +201,36 @@ def facts_hash(facts: MessageFacts) -> str:
 
 class Coordinator:
     """One process's coordinator: its own state, one classifier."""
+
+    async def _classify_with_dm(
+        self, request: ClassifierRequest, dm_request: ClassifierRequest
+    ) -> tuple[ClassifierResult, ClassifierResult | None]:
+        """The request, and the DM question in a request of its own (#540).
+
+        Both are asked at once, the first charged first: with budget for one
+        request the scam check runs and the DM answer is unknown. The DM
+        request never delays or changes what the first one decides: when the
+        first one already has a confident yes (the action is on its way, and
+        a warning is the lesser sanction), the DM request is dropped without
+        waiting for it; whatever goes wrong with it leaves no DM verdict
+        (unknown, nothing done), and it is bounded by the same deadline as
+        any request.
+        """
+        first = asyncio.ensure_future(self.classifier.classify(request))
+        second = asyncio.ensure_future(self.classifier.classify(dm_request))
+        try:
+            result = await first
+        except BaseException:
+            second.cancel()
+            raise
+        if any(verdict.yes for verdict in result.verdicts.values()):
+            second.cancel()
+            return result, None
+        try:
+            return result, await second
+        except Exception:  # noqa: BLE001 — the DM check never blocks the other
+            logger.warning("The DM-request check failed", exc_info=False)
+            return result, None
 
     def __init__(
         self,
@@ -828,19 +857,35 @@ class Coordinator:
             labels.add(BAD_FAITH)
         if ring_pending is not None:
             labels |= ring_pending.labels
-        if (
-            dm_review is not None
-            and (promo_review is not None or ring_pending is not None)
-            and not labels & HAIKU_LABELS
-            and not facts.images
-        ):
-            # Jev answers the ring's and the promotion's questions; a Haiku-only
-            # label beside them would move those validated questions to Haiku.
-            # Those rules own such a message (they remove the ad and warn,
-            # copies included); the DM check waits for the member's next post.
-            dm_review = None
+        dm_request = None
         if dm_review is not None:
-            labels |= dm_review.labels
+            ring_only = policy.document.classifier.ring_only_backend
+            if (
+                labels
+                and ring_only != HAIKU
+                and choose_backend(
+                    frozenset(labels), images=bool(facts.images), ring_only=ring_only
+                )
+                == HAIKU
+            ):
+                # The other questions go to Haiku (scam, abuse, an image, the
+                # ban's intent check), whose request stays what it is. Jev
+                # answers the DM question, in a request of its own, metered
+                # and budgeted like any other.
+                dm_request = ClassifierRequest(
+                    guild_id=facts.guild_id,
+                    channel_id=facts.channel_id,
+                    author_id=facts.author_id,
+                    labels=dm_review.labels,
+                    content=facts.content,
+                    acting=policy.acting,
+                    limits=budget_limits(policy),
+                    deadline=deadline if policy.revision is not None else None,
+                    ring_only_backend=ring_only,
+                    dm_context=rules.dm_context(facts),
+                )
+            else:
+                labels |= dm_review.labels
         # A Haiku request also describes the message, in case it is deleted
         # (#378): the description is free there, and copies share it.
         summarize = (
@@ -877,9 +922,14 @@ class Coordinator:
             deadline=deadline if policy.revision is not None else None,
             ring_only_backend=policy.document.classifier.ring_only_backend,
             summarize=summarize,
+            dm_context=rules.dm_context(facts) if dm_review is not None else (),
         )
+        dm_result = None
         try:
-            result = await self.classifier.classify(request)
+            if dm_request is None:
+                result = await self.classifier.classify(request)
+            else:
+                result, dm_result = await self._classify_with_dm(request, dm_request)
         except BaseException:
             if first_asker is not None:
                 # Copies waiting on this check get no answer: unknown.
@@ -897,6 +947,8 @@ class Coordinator:
                 facts.guild_id, facts.author_id, key, summary_claim, result.summary
             )
         verdicts = Verdicts(result.verdicts).merged(reused)
+        if dm_result is not None:
+            verdicts = verdicts.merged(dm_result.verdicts)
         if earlier is not None and scam_review is not None:
             # An escalated copy whose own check found nothing (a spent
             # budget, a timeout) is judged on its post's answer.
