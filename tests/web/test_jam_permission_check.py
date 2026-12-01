@@ -29,14 +29,22 @@ for _need in check.NEEDS:
     EVERYTHING |= _need.bit
 
 
-def _role(role_id: str, permissions: int = 0, position: int = 1) -> DiscordRole:
+def _role(
+    role_id: str,
+    permissions: int = 0,
+    position: int = 1,
+    *,
+    name: str | None = None,
+    mentionable: bool = False,
+    managed: bool = False,
+) -> DiscordRole:
     return DiscordRole(
         id=role_id,
-        name=f"role-{role_id}",
+        name=name or f"role-{role_id}",
         color=0,
         position=position,
-        managed=False,
-        mentionable=False,
+        managed=managed,
+        mentionable=mentionable,
         permissions=permissions,
     )
 
@@ -67,9 +75,19 @@ def _facts(
     owner: str = "1",
     bot_position: int = 5,
     jammer_position: int = 1,
+    jammer_mentionable: bool = False,
     overwrites: dict[str, list[dict]] | None = None,
+    extra_roles: tuple[DiscordRole, ...] = (),
+    channels: tuple[dict, ...] | None = None,
 ) -> check.GuildFacts:
     overwrites = overwrites or {}
+    if channels is None:
+        channels = (
+            _channel(CATEGORY, "Code Jams", 4, *overwrites.get(CATEGORY, [])),
+            _channel(NEWS, "jam-news", 0, *overwrites.get(NEWS, [])),
+            _channel(CHAT, "jam-chat", 0, *overwrites.get(CHAT, [])),
+            _channel(FORUM, "entries", 15, *overwrites.get(FORUM, [])),
+        )
     return check.GuildFacts(
         guild_id=GUILD,
         owner_id=owner,
@@ -78,15 +96,18 @@ def _facts(
         roles=(
             _role(GUILD, everyone, 0),
             _role(BOT_ROLE, bot, bot_position),
-            _role(JAMMER, 0, jammer_position),
+            _role(JAMMER, 0, jammer_position, mentionable=jammer_mentionable),
+            *extra_roles,
         ),
-        channels=(
-            _channel(CATEGORY, "Code Jams", 4, *overwrites.get(CATEGORY, [])),
-            _channel(NEWS, "jam-news", 0, *overwrites.get(NEWS, [])),
-            _channel(CHAT, "jam-chat", 0, *overwrites.get(CHAT, [])),
-            _channel(FORUM, "entries", 15, *overwrites.get(FORUM, [])),
-        ),
+        channels=channels,
     )
+
+
+# A server with the category and a general channel, and no jam channel.
+_BARE = (
+    _channel(CATEGORY, "Code Jams", 4),
+    {"id": "500", "name": "general", "type": 0, "parent_id": None},
+)
 
 
 def _setup(**ids) -> JamDiscordSetup:
@@ -134,9 +155,11 @@ def test_a_bot_with_nothing_misses_every_row_and_says_what_to_change():
     report = check.check_permissions(_facts(bot=0), _setup())
 
     lines = _lines(report)
-    assert report.missing == len(check.NEEDS)
-    assert lines[("Server", "Manage Channels")].fix == (
-        "In Server Settings, Roles, turn on Manage Channels for the bot's role."
+    # Every row but one: the channels all exist, so none has to be made.
+    assert report.missing == len(check.NEEDS) - 1
+    assert lines[("Server", "Manage Channels")].ok
+    assert lines[("Server", "Manage Roles")].fix == (
+        "In Server Settings, Roles, turn on Manage Roles for the bot's role."
     )
     assert lines[("#jam-chat", "Create Private Threads")].fix == (
         "In #jam-chat, allow Create Private Threads for the bot's role."
@@ -254,10 +277,7 @@ def test_an_overwrite_for_another_role_or_member_changes_nothing():
 def test_a_category_overwrite_is_not_added_to_its_channels():
     facts = _facts(overwrites={CATEGORY: [_overwrite(GUILD, deny=EVERYTHING)]})
 
-    report = check.check_permissions(facts, _setup())
-
-    # Only the rule for changing an overwrite looks at the category.
-    assert _missing(report) == {("#entries", "Create Posts")}
+    assert check.check_permissions(facts, _setup()).ok
 
 
 def test_without_view_channel_nothing_in_the_channel_works():
@@ -276,15 +296,36 @@ def test_without_view_channel_nothing_in_the_channel_works():
 # -- The forum closed between jams ---------------------------------------------
 
 
-def test_a_closed_forum_takes_create_posts_from_the_bot_too():
+def test_a_closed_forum_can_be_opened_by_a_bot_with_send_messages_in_the_server():
+    """The forum's own deny does not count against changing it."""
     facts = _facts(overwrites={FORUM: [_overwrite(GUILD, deny=check.SEND_MESSAGES)]})
 
-    report = check.check_permissions(facts, _setup())
+    assert check.check_permissions(facts, _setup()).ok
 
-    assert _missing(report) == {("#entries", "Create Posts")}
-    assert _lines(report)[("#entries", "Create Posts")].fix == (
-        "In #entries, allow Create Posts for the bot's role."
+
+def test_the_category_can_give_what_the_server_does_not():
+    facts = _facts(
+        bot=EVERYTHING & ~check.SEND_MESSAGES,
+        overwrites={
+            CATEGORY: [_overwrite(BOT_ROLE, allow=check.SEND_MESSAGES)],
+            FORUM: [_overwrite(GUILD, deny=check.SEND_MESSAGES)],
+            NEWS: [_overwrite(BOT_ROLE, allow=check.SEND_MESSAGES)],
+            CHAT: [_overwrite(BOT_ROLE, allow=check.SEND_MESSAGES)],
+        },
     )
+
+    assert check.check_permissions(facts, _setup()).ok
+
+
+def test_the_server_is_enough_whatever_the_category_denies():
+    facts = _facts(
+        overwrites={
+            CATEGORY: [_overwrite(BOT_ROLE, deny=check.SEND_MESSAGES)],
+            FORUM: [_overwrite(GUILD, deny=check.SEND_MESSAGES)],
+        }
+    )
+
+    assert check.check_permissions(facts, _setup()).ok
 
 
 def test_a_closed_forum_is_fine_once_the_bot_role_is_allowed_both():
@@ -321,7 +362,9 @@ def test_create_posts_only_in_the_forum_is_not_enough_to_change_it():
 
     assert _missing(report) == {("#entries", "Create Posts")}
     assert _lines(report)[("#entries", "Create Posts")].fix == (
-        "In #entries, allow Manage Permissions and Create Posts for the bot's role."
+        "In Server Settings, Roles, turn on Send Messages (it is Create Posts in "
+        "a forum) for the bot's role, or in #entries add the bot's role and "
+        "allow it Manage Permissions."
     )
 
 
@@ -365,7 +408,7 @@ def test_no_jammer_role_yet_is_not_a_missing_row():
 
 
 def test_before_setup_the_server_permissions_stand_in_for_each_channel():
-    facts = _facts(bot=EVERYTHING & ~check.MENTION_EVERYONE)
+    facts = _facts(bot=EVERYTHING & ~check.MENTION_EVERYONE, channels=_BARE)
     setup = JamDiscordSetup(guild_id=GUILD)
 
     report = check.check_permissions(facts, setup)
@@ -384,11 +427,178 @@ def test_before_setup_the_server_permissions_stand_in_for_each_channel():
 
 
 def test_a_stored_channel_that_is_gone_is_treated_as_not_made():
-    report = check.check_permissions(_facts(), _setup(chat_channel_id="555"))
+    report = check.check_permissions(
+        _facts(channels=_BARE), _setup(chat_channel_id="555")
+    )
 
     chat = report.groups[2]
     assert chat.label == "#jam-chat"
     assert "does not exist yet" in chat.note
+
+
+def test_before_setup_a_channel_setup_will_reuse_is_checked_as_it_is():
+    """Same name and kind, inside the jam category: setup takes it over."""
+    facts = _facts(overwrites={NEWS: [_overwrite(BOT_ROLE, deny=check.SEND_MESSAGES)]})
+
+    report = check.check_permissions(facts, JamDiscordSetup(guild_id=GUILD))
+
+    assert _missing(report) == {("#jam-news", "Send Messages")}
+    news, chat, showcase = report.groups[1:]
+    assert "It will use this one" in news.note
+    assert "It will use this one" in chat.note
+    # The forum here is not named #jam-showcase, so setup would make one.
+    assert "does not exist yet" in showcase.note
+
+
+@pytest.mark.parametrize(
+    "channel",
+    [
+        # Outside the jam category.
+        {"id": "501", "name": "jam-news", "type": 0, "parent_id": "999"},
+        # A voice channel of the name.
+        {"id": "501", "name": "jam-news", "type": 2, "parent_id": CATEGORY},
+        {"id": "501", "name": "Jam-News", "type": 0, "parent_id": CATEGORY},
+    ],
+)
+def test_before_setup_a_channel_setup_would_not_reuse_is_ignored(channel):
+    deny = [_overwrite(GUILD, deny=EVERYTHING)]
+    facts = _facts(
+        channels=(_BARE[0], {**channel, "permission_overwrites": deny}),
+    )
+
+    report = check.check_permissions(facts, JamDiscordSetup(guild_id=GUILD))
+
+    assert report.ok
+    assert "does not exist yet" in report.groups[1].note
+
+
+def test_a_stored_channel_of_the_wrong_kind_is_treated_as_not_made():
+    """Setup makes a new one in that case, so the old one's settings are moot."""
+    report = check.check_permissions(_facts(), _setup(showcase_channel_id=NEWS))
+
+    assert "does not exist yet" in report.groups[3].note
+
+
+def test_before_setup_an_existing_jammer_role_is_checked_for_its_place():
+    facts = _facts(
+        bot_position=2,
+        extra_roles=(_role("301", 0, 7, name="jammer"),),
+    )
+
+    report = check.check_permissions(facts, _setup(role_id=None))
+
+    line = _lines(report)[("Server", "Bot's role above Jammer")]
+    assert not line.ok
+    assert "drag the bot's role above Jammer" in line.fix
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        _role("301", check.SEND_MESSAGES, 1, name="Jammer"),
+        _role("301", 0, 1, name="Jammer", managed=True),
+    ],
+)
+def test_a_jammer_role_setup_refuses_is_a_missing_row(role):
+    report = check.check_permissions(_facts(extra_roles=(role,)), _setup(role_id=None))
+
+    line = _lines(report)[("Server", "Bot's role above Jammer")]
+    assert not line.ok
+    assert "Rename that role or clear its permissions" in line.fix
+
+
+# -- Rows that are not needed as things stand ---------------------------------
+
+
+def test_a_mentionable_jammer_role_needs_no_mention_permission():
+    mention = "Mention @everyone, @here and All Roles"
+    bot = EVERYTHING & ~check.MENTION_EVERYONE
+    needed = check.check_permissions(_facts(bot=bot), _setup())
+    not_needed = check.check_permissions(
+        _facts(bot=bot, jammer_mentionable=True), _setup()
+    )
+
+    assert _missing(needed) == {("#jam-news", mention), ("#jam-chat", mention)}
+    assert not_needed.ok
+    assert "anyone can mention it" in _lines(not_needed)[("#jam-chat", mention)].why
+
+
+def test_a_mentionable_role_does_not_make_up_for_view_channel():
+    facts = _facts(
+        bot=EVERYTHING & ~check.MENTION_EVERYONE,
+        jammer_mentionable=True,
+        overwrites={CHAT: [_overwrite(BOT_ROLE, deny=check.VIEW_CHANNEL)]},
+    )
+
+    report = check.check_permissions(facts, _setup())
+
+    assert not _lines(report)[
+        ("#jam-chat", "Mention @everyone, @here and All Roles")
+    ].ok
+
+
+def test_server_manage_channels_is_needed_only_while_a_piece_is_missing():
+    bot = EVERYTHING & ~check.MANAGE_CHANNELS
+    allow = [_overwrite(BOT_ROLE, allow=check.MANAGE_CHANNELS)]
+    made = check.check_permissions(_facts(bot=bot, overwrites={FORUM: allow}), _setup())
+    one_gone = check.check_permissions(
+        _facts(bot=bot, overwrites={FORUM: allow}), _setup(chat_channel_id=None)
+    )
+    no_category = check.check_permissions(_facts(bot=bot, channels=_BARE[1:]), _setup())
+
+    assert made.ok
+    assert "does not need this now" in _lines(made)[("Server", "Manage Channels")].why
+    # #jam-chat is found by its name, so nothing has to be made here either.
+    assert one_gone.ok
+    line = _lines(no_category)[("Server", "Manage Channels")]
+    assert not line.ok
+    assert line.fix == (
+        "In Server Settings, Roles, turn on Manage Channels for the bot's role."
+    )
+
+
+# -- What the fix says ---------------------------------------------------------
+
+
+def test_a_deny_on_the_bot_itself_is_named_as_the_thing_to_change():
+    facts = _facts(
+        overwrites={
+            NEWS: [_overwrite(BOT, deny=check.SEND_MESSAGES, member=True)],
+            CHAT: [_overwrite(BOT, deny=check.VIEW_CHANNEL, member=True)],
+        }
+    )
+
+    lines = _lines(check.check_permissions(facts, _setup()))
+
+    assert lines[("#jam-news", "Send Messages")].fix == (
+        "In #jam-news, the entry for the bot itself denies Send Messages. "
+        "Allow it there, or remove that entry."
+    )
+    assert lines[("#jam-chat", "Manage Threads")].fix == (
+        "In #jam-chat, the entry for the bot itself denies View Channel. "
+        "Allow it there, or remove that entry."
+    )
+
+
+def test_a_deny_on_another_member_does_not_change_the_fix():
+    facts = _facts(
+        bot=EVERYTHING & ~check.SEND_MESSAGES,
+        overwrites={NEWS: [_overwrite("778", deny=check.SEND_MESSAGES, member=True)]},
+    )
+
+    lines = _lines(check.check_permissions(facts, _setup()))
+
+    assert lines[("#jam-news", "Send Messages")].fix == (
+        "In #jam-news, allow Send Messages for the bot's role."
+    )
+
+
+def test_manage_threads_in_the_chat_says_it_adds_members():
+    need = next(
+        n for n in check.NEEDS if n.place == "chat" and n.bit == check.MANAGE_THREADS
+    )
+
+    assert "adds members to a team thread" in need.why
 
 
 # -- Reading from Discord ------------------------------------------------------

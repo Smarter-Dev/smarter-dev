@@ -150,13 +150,13 @@ The bot needs these permissions. A bot with Administrator has all of them.
 | `#jam-chat` | Mention @everyone, @here and All Roles | A jam message pings the `Jammer` role. |
 | `#jam-chat` | Create Private Threads | `/jam team` makes a private thread for each team. |
 | `#jam-chat` | Send Messages in Threads | The bot adds members to a team thread and posts notices in it. |
-| `#jam-chat` | Manage Threads | The bot locks a team thread when submissions close or its last member leaves, and removes one that could not be finished. |
+| `#jam-chat` | Manage Threads | The bot adds members to a team thread (members cannot invite to it), locks it when submissions close or its last member leaves, and removes one that could not be finished. |
 | Showcase forum | View Channel | The bot reads the entries. |
 | Showcase forum | Manage Channels | The launch adds the jam's two tags to the forum. |
 | Showcase forum | Manage Threads | The bot puts the jam's tags on each entry (the tags are moderator-only). |
 | Showcase forum | Read Message History | The bot finds entries it missed and counts reactions. |
 | Showcase forum | Manage Permissions | The launch opens the forum for new posts, and it is closed when submissions close (see "The showcase forum between jams"). |
-| Showcase forum | Create Posts | The same step: Discord lets the bot change only a permission it has itself. |
+| Showcase forum | Create Posts | The same step. The bot does not post in the forum; Discord lets it change this permission for `@everyone` only under the rule below. |
 
 The bot's own role must also be above the `Jammer` role in the server's role
 list, or Discord refuses to give the role. This holds for a bot with
@@ -177,10 +177,27 @@ makes it only when the button is pressed.
   for the bot itself. A category's settings do not count for a channel in it.
 - A channel that does not exist yet is checked against the bot's server
   permissions, and the page says so. Check again after setup.
-- "Create Posts" in the showcase forum is also Missing when the bot has it
-  only through the forum's own settings and the forum does not give the bot
-  "Manage Permissions" by name. Allowing both for the bot's role on the forum
-  fixes it.
+- Before setup has stored anything, the check looks at what setup would pick
+  up: a category named `Code Jams`, a channel of the right name and kind inside it,
+  and a `Jammer` role that grants no permissions. A channel found this way
+  says so. A `Jammer` role that grants permissions is one setup refuses to
+  use, and the role row is Missing until it is renamed or cleared.
+- "Create Posts" in the showcase forum is about changing it for `@everyone`,
+  not about the bot posting. Discord lets a bot change a permission in a
+  channel's settings only if the bot has that permission in the server or in
+  the channel's category, or the channel allows the bot "Manage Permissions"
+  by name. What the forum's own settings do to "Create Posts" does not count,
+  so a closed forum does not make the row Missing. The row is OK when the
+  bot's role has Send Messages in the server (the same permission; a forum
+  calls it "Create Posts") or in the `Code Jams` category, or the forum allows the
+  bot's role "Manage Permissions".
+- Two rows are OK without the permission when it is not needed now, and say
+  why: "Manage Channels" in the server once the category and all three
+  channels exist, and the mention permission when the `Jammer` role is set so
+  anyone can mention it.
+- When the forum's or a channel's entry for the bot itself denies a
+  permission, the row says to change that entry. It is applied after the
+  roles', so allowing the permission for the bot's role would not help.
 - If Discord cannot be read, the section shows the reason and the rest of the
   page works as usual.
 
@@ -237,10 +254,12 @@ server is taking entries, the web app adds the deny, within about a minute.
   anything.
 
 **What the bot needs.** Manage Permissions in the showcase forum. Discord also
-lets a bot change only a permission the bot itself has in that channel, and
-the deny on `@everyone` takes "Create Posts" from the bot as well. So give
-the bot's own role (or the bot member) "Create Posts" and "Manage
-Permissions" on the showcase forum. A bot with Administrator needs neither.
+lets a bot change a permission there only if the bot has it in the server or
+in the forum's category, or the forum allows the bot "Manage Permissions" by
+name. The deny on `@everyone` takes "Create Posts" from the bot in the forum
+as well, which does not matter for this. The sure way is to give the bot's
+own role (or the bot member) "Create Posts" and "Manage Permissions" on the
+showcase forum. A bot with Administrator needs neither.
 
 **How it runs.** The bot's half-minute poll (`POST /api/jam-launches/run`)
 runs the launches and then the closing, both in the web app and both under
