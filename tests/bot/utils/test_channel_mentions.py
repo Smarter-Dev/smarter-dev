@@ -62,12 +62,48 @@ def test_a_channel_name_becomes_a_mention(text, expected):
         "`#jam-chat`",
         "```\n#jam-chat\n```",
         "```\n#jam-chat never closed",
+        "```\n#jam-chat `never` closed",
+        # A span in double backticks, which may hold a single one.
+        "``#jam-chat``",
+        "``a ` #jam-chat``",
+        # A span that runs over a line break.
+        "`first line\n#jam-chat`",
+        "``first line\n#jam-chat\nlast``",
+        # The fragment of a link.
+        "https://smarter.dev/search?q=#jam-chat",
+        "https://smarter.dev/jam-#jam-chat",
+        "https://smarter.dev/a.html?x=(1)#jam-chat",
+        "[the page](https://smarter.dev/?q=#jam-chat)",
+        "/search?q=#jam-chat and page-#jam-chat",
         "# jam-chat",
         "#",
     ],
 )
 def test_other_text_is_left_as_written(text):
     assert link_channel_mentions(text, CHANNELS) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("``#jam-chat`` #jam-news", "``#jam-chat`` <#11>"),
+        ("#jam `a\n#jam-chat` #jam-news", "<#15> `a\n#jam-chat` <#11>"),
+        # A backtick that nothing closes is not code.
+        ("it`s #jam-chat", "it`s <#12>"),
+        ("`` #jam-chat", "`` <#12>"),
+        # Two backticks do not close one.
+        ("`a `` #jam-chat` #jam-news", "`a `` #jam-chat` <#11>"),
+        (
+            "https://smarter.dev/?q=#jam-chat then #jam-chat",
+            "https://smarter.dev/?q=#jam-chat then <#12>",
+        ),
+        ("#jam-chat: https://smarter.dev/#jam", "<#12>: https://smarter.dev/#jam"),
+        ("a = #jam-chat", "a = <#12>"),
+        ("- #jam-chat", "- <#12>"),
+    ],
+)
+def test_only_the_code_and_the_links_are_kept(text, expected):
+    assert link_channel_mentions(text, CHANNELS) == expected
 
 
 def test_code_is_kept_and_the_text_around_it_is_linked():

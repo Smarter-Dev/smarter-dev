@@ -86,16 +86,22 @@ tags are made, never before. Empty means no message.
   with its state. If Discord refuses the post it shows as failed there, with
   the reason and the same "Send now" as any message.
 
+The launch message is stored as a jam message with `kind` `launch` (not a
+column on the jam), so it is claimed, posted exactly once, retried and
+reported by the same code as scheduled messages. Each jam can have one.
+
 A channel named in the text as `#jam-chat` is posted as a link to that
 channel. This goes for the launch message and for every scheduled message.
-The name must be the channel's whole name. A name that no channel has, or that
-two channels share, stays as typed, and so does anything inside backticks. A
-link is longer than the name, so a message close to Discord's 2000 characters
-is posted as typed instead.
+The name must be the channel's whole name. These stay as typed:
 
-It is stored as a jam message with `kind` `launch` (not a column on the jam),
-so it is claimed, posted exactly once, retried and reported by the same code
-as scheduled messages. Each jam can have one.
+- a name that no channel has, or that two channels share;
+- code: anything between backticks, single or double, on one line or over
+  several, and a fenced block;
+- a web address (`https://…`), and a `#` straight after `/`, `=`, `-`, a
+  letter or a digit, which is how the end of an address looks.
+
+A link is longer than the name, so a message close to Discord's 2000
+characters is posted as typed instead.
 
 Jams that had already started when this was deployed count as launched. They
 are not launched again and get no launch message.
