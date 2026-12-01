@@ -661,7 +661,7 @@ class TestGeminiTTSPricing:
         from genai_prices import calc_price
 
         stamp = datetime.datetime.combine(
-            day, datetime.time(12), tzinfo=datetime.timezone.utc
+            day, datetime.time(12), tzinfo=datetime.UTC
         )
         return calc_price(
             Usage(input_tokens=tokens_in, output_tokens=tokens_out),
