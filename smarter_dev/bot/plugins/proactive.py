@@ -57,6 +57,7 @@ from smarter_dev.bot.forum_posts import forum_parents
 from smarter_dev.bot.forum_posts import forum_post_label
 from smarter_dev.bot.forum_posts import new_post_preamble
 from smarter_dev.bot.forum_posts import post_info
+from smarter_dev.bot.forum_posts import thread_label
 from smarter_dev.bot.forum_posts import thread_title
 from smarter_dev.bot.plugins.admin_gate import is_admin
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
@@ -184,6 +185,11 @@ CONTROL_STREAMS = (CONTROL_STREAM_KEY, CHANNEL_ENABLED_STREAM)
 # while it is set: an older worker would take the forum for a channel.
 FORUM_POSTS_CAPABILITY_KEY = "proactive:v1:capability:forum-posts"
 FORUM_POSTS_CAPABILITY_CACHE_SECONDS = 30.0
+# Kept set by every worker that also runs the threads of an ordinary text or
+# announcement channel as channels of their own (#529). A worker with only
+# the forum key would take such a thread for a channel it does not watch and
+# drop it, so an external guild's text-channel threads stay off until it is set.
+CHANNEL_THREADS_CAPABILITY_KEY = "proactive:v1:capability:channel-threads"
 # Channels whose publication route (#248) is remembered; well beyond the
 # channels one bot sees active between two of a channel's notifications.
 ROUTE_CACHE_MAX_ENTRIES = 10_000
@@ -555,29 +561,33 @@ def _channel_name_for_id(bot, channel_id: str) -> str:
 async def _effective_settings(
     run: ProactiveRuntime, service, guild_id: str, channel_id: str
 ) -> EffectiveSettings:
-    """The channel's settings, or its forum's for a post with no row (#248).
+    """The channel's settings, or its parent's for a thread with no row
+    (a forum's post, #248; a text channel's thread, #529).
 
-    An external guild's post is held off while no worker says it runs
-    forum posts, so a worker from before forums never gets one.
+    An external guild's thread is held off while no worker says it runs
+    threads of that kind, so an older worker never gets one.
     """
     effective = await effective_settings(
         service, forum_parents(run.bot), str(guild_id), str(channel_id)
     )
-    # Only positive evidence decides a route: the forum it inherits, or a
-    # row of its own. No row and no forum named (Discord could not say, or
-    # not a forum post) leaves any decision already made standing.
+    # Only positive evidence decides a route: the parent it inherits, or a
+    # row of its own. No row and no parent named (Discord could not say, or
+    # not a thread) leaves any decision already made standing.
     own_row = getattr(effective.settings, "exists", True)
-    if effective.forum_id is not None or own_row:
-        run.remember_route(str(channel_id), effective.forum_id)
+    if effective.parent_id is not None or own_row:
+        run.remember_route(str(channel_id), effective.parent_id)
     if (
-        effective.forum_id is None
+        effective.parent_id is None
         or not effective.enabled
-        or await run.forum_posts_supported(str(guild_id))
+        or await run.threads_supported(
+            str(guild_id), parent_is_forum=effective.parent_is_forum
+        )
     ):
         return effective
     return EffectiveSettings(
         dataclasses.replace(effective.settings, enabled=False),
-        forum_id=effective.forum_id,
+        parent_id=effective.parent_id,
+        parent_is_forum=effective.parent_is_forum,
         held=True,
     )
 
@@ -639,19 +649,20 @@ class ProactiveRuntime:
         ):
             raise ValueError("proactive per-guild execution lists must not overlap")
         self.start_consumers = start_consumers
-        # (checked at, whether a worker said it runs forum posts)
-        self._forum_posts_capability: tuple[float, bool] | None = None
+        # Capability key -> (checked at, whether a worker said it runs forum
+        # posts / the threads of text channels)
+        self._capabilities: dict[str, tuple[float, bool]] = {}
         # Forum id -> when its recent new posts went straight to the agent
         # (monotonic), and the forums whose cap was logged since (#297).
         self.new_post_wakes: dict[str, deque[float]] = {}
         self.new_post_cap_logged: set[str] = set()
-        # Channel id -> the forum whose settings it last ran on (None: its
+        # Channel id -> the parent whose settings it last ran on (None: its
         # own row). Publication routes by it, so it never looks the parent
         # up again (#248).
         self._routes: OrderedDict[str, str | None] = OrderedDict()
 
-    def remember_route(self, channel_id: str, forum_id: str | None) -> None:
-        self._routes[channel_id] = forum_id
+    def remember_route(self, channel_id: str, parent_id: str | None) -> None:
+        self._routes[channel_id] = parent_id
         self._routes.move_to_end(channel_id)
         while len(self._routes) > ROUTE_CACHE_MAX_ENTRIES:
             self._routes.popitem(last=False)
@@ -666,17 +677,28 @@ class ProactiveRuntime:
             return SHADOW_EXECUTION_MODE
         return self.execution_mode
 
-    async def forum_posts_supported(self, guild_id: str) -> bool:
-        """Whether the consumer that runs this guild runs forum posts.
+    async def threads_supported(self, guild_id: str, *, parent_is_forum: bool) -> bool:
+        """Whether the consumer that runs this guild runs the threads of a
+        forum (its posts) or of a text channel (#529)."""
+        return await self._capability(
+            guild_id,
+            FORUM_POSTS_CAPABILITY_KEY
+            if parent_is_forum
+            else CHANNEL_THREADS_CAPABILITY_KEY,
+        )
 
-        This process does, for the guilds it runs. An external guild's
-        worker does while it keeps the capability key set; a Redis that
-        cannot be read counts as no.
-        """
+    async def forum_posts_supported(self, guild_id: str) -> bool:
+        """Whether the consumer that runs this guild runs forum posts."""
+        return await self.threads_supported(guild_id, parent_is_forum=True)
+
+    async def _capability(self, guild_id: str, key: str) -> bool:
+        """This process runs everything, for the guilds it runs. An external
+        guild's worker does while it keeps ``key`` set; a Redis that cannot
+        be read counts as no."""
         if self.execution_mode_for(guild_id) != EXTERNAL_EXECUTION_MODE:
             return True
         now = time.monotonic()
-        cached = self._forum_posts_capability
+        cached = self._capabilities.get(key)
         if cached is not None and now - cached[0] < FORUM_POSTS_CAPABILITY_CACHE_SECONDS:
             return cached[1]
         redis_client = self.bot.d.get("chat_memory_redis")
@@ -684,17 +706,16 @@ class ProactiveRuntime:
         if redis_client is not None:
             try:
                 supported = bool(
-                    await asyncio.wait_for(
-                        redis_client.exists(FORUM_POSTS_CAPABILITY_KEY), 2.0
-                    )
+                    await asyncio.wait_for(redis_client.exists(key), 2.0)
                 )
             except Exception:  # noqa: BLE001 — unknown counts as no
                 log_exception(
                     logger,
-                    "proactive forum-posts capability check failed",
+                    "proactive capability check failed key=%s",
+                    key,
                     level=logging.WARNING,
                 )
-        self._forum_posts_capability = (now, supported)
+        self._capabilities[key] = (now, supported)
         return supported
 
     # -- lazy model construction (env keys are only needed on first wake) --
@@ -818,19 +839,19 @@ class ProactiveRuntime:
             return
         await redis_queue.publish(
             envelope,
-            forum_post=await self._inherits_from_forum(
+            forum_post=await self._inherits_from_parent(
                 guild_id, notification.channel_id
             ),
         )
 
-    async def _inherits_from_forum(self, guild_id: str, channel_id: str) -> bool:
-        """Whether a notification is a forum post's running on its forum's
-        settings (#248): those go where only a worker that runs forum posts
-        reads. Anything with its own row goes where it always has.
+    async def _inherits_from_parent(self, guild_id: str, channel_id: str) -> bool:
+        """Whether a notification is a thread's running on its parent's
+        settings (#248, #529): those go where only a worker that runs
+        threads reads. Anything with its own row goes where it always has.
 
         The decision made when the channel was admitted stands. Without one
         (a restart since, say), its own row is read first; then a post with
-        none whose forum Discord cannot name is taken as inherited, since
+        none whose parent Discord cannot name is taken as inherited, since
         nothing else could have switched it on, and the forum keys are the
         ones an older worker cannot take it from.
         """
@@ -854,7 +875,7 @@ class ProactiveRuntime:
                 if own.enabled or getattr(own, "exists", True):
                     return False
         try:
-            forum_id = await forum_parents(self.bot).forum_for(
+            parent = await forum_parents(self.bot).parent_for(
                 channel_id, strict=True
             )
         except Exception:  # noqa: BLE001 — unknown parent: kept from older workers
@@ -865,7 +886,7 @@ class ProactiveRuntime:
                 level=logging.WARNING,
             )
             return True
-        return forum_id is not None
+        return parent is not None
 
     def state_for(self, guild_id: int, channel_id: int) -> ChannelProducerState:
         state = self.channel_states.get(channel_id)
@@ -1373,20 +1394,29 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             )
         instruction_stores[channel_id] = instruction_store
 
+    # The enabled text and announcement channels whose threads the agent acts
+    # in (#529): fixed before any thread is admitted, so a thread never
+    # counts as a parent.
+    text_parent_names = dict(enabled_channels)
+
     async def admit_post(channel_id: str, *, describe: bool = False) -> None:
-        """Let the agent act in a post of an enabled forum, as its own
-        channel. Its arrival cached its forum; its own row is read again
-        here, past the settings cache, since /proactive off in the post
-        or the web form may have come since."""
-        forum_id = parents.known_forum_for(channel_id)
-        if channel_id in enabled_channels or forum_id not in forum_names:
+        """Let the agent act in a thread of an enabled forum or text channel,
+        as its own channel. Its arrival cached its parent; its own row is
+        read again here, past the settings cache, since /proactive off in
+        the thread or the web form may have come since."""
+        known = parents.known_parent_for(channel_id)
+        if known is None or channel_id in enabled_channels:
+            return
+        forum_id = known.parent_id
+        names = forum_names if known.is_forum else text_parent_names
+        if forum_id not in names:
             return
         try:
             own = await service.get_settings(state.guild_id, channel_id, fresh=True)
         except Exception:  # noqa: BLE001 — unknown: not admitted this wake
             log_exception(
                 logger,
-                "proactive forum post settings unavailable channel=%s",
+                "proactive thread settings unavailable channel=%s",
                 channel_id,
                 level=logging.WARNING,
             )
@@ -1400,7 +1430,11 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             if describe
             else cached_post_info(run.bot, channel_id, forum_id)
         )
-        enabled_channels[channel_id] = forum_post_label(info, forum_names[forum_id])
+        enabled_channels[channel_id] = (
+            forum_post_label(info, names[forum_id])
+            if known.is_forum
+            else thread_label(info, names[forum_id])
+        )
         instruction_stores[channel_id] = instruction_stores[forum_id]
 
     # This wake's batch is taken now and admitted whole; anything queued
@@ -2798,15 +2832,18 @@ async def proactive_status(ctx: lightbulb.Context) -> None:
         and time.monotonic() < state.active_until
         else "passive"
     )
+    parent_kind = "forum" if effective.parent_is_forum else "channel"
+    thread_kind = "post" if effective.parent_is_forum else "thread"
     inherited = (
-        f" (from this post's forum <#{effective.forum_id}>)"
-        if effective.forum_id is not None
+        f" (from this {thread_kind}'s {parent_kind} <#{effective.parent_id}>)"
+        if effective.parent_id is not None
         else ""
     )
     if effective.held:
         inherited = (
-            f" (its forum <#{effective.forum_id}> is on, but the agent "
-            "running this server can't answer forum posts yet)"
+            f" (its {parent_kind} <#{effective.parent_id}> is on, but the "
+            f"agent running this server can't answer "
+            f"{'forum posts' if effective.parent_is_forum else 'threads'} yet)"
         )
     new_posts = ""
     if effective.forum_id is not None and getattr(

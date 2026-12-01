@@ -3,8 +3,9 @@
 A forum switched on as a whole has one settings row, the forum's. Each of
 its posts is a thread with its own id: a post with no row of its own runs on
 the forum's settings, while its buffer, review cursor, wakes and replies stay
-the post's own. A row for the post itself wins. Text-channel threads never
-inherit, and switching a forum on wakes nobody.
+the post's own. A row for the post itself wins, and switching a forum on wakes
+nobody. The threads of a text or announcement channel inherit the same way
+(#529); only a forum's posts have an opening message and tags.
 """
 
 from __future__ import annotations
@@ -41,6 +42,10 @@ POST = 11
 OTHER_POST = 12
 TEXT = 20
 TEXT_THREAD = 21
+OTHER_TEXT_THREAD = 22
+PRIVATE_THREAD = 23
+NEWS = 24
+NEWS_THREAD = 25
 UNCACHED_POST = 13
 TAG_PY = 901
 TAG_HELP = 902
@@ -139,6 +144,9 @@ def _bot(service, *, cache_posts: bool = True):
         TEXT: SimpleNamespace(
             id=TEXT, name="general", type=hikari.ChannelType.GUILD_TEXT
         ),
+        NEWS: SimpleNamespace(
+            id=NEWS, name="announcements", type=hikari.ChannelType.GUILD_NEWS
+        ),
     }
     threads = {
         POST: SimpleNamespace(
@@ -160,6 +168,27 @@ def _bot(service, *, cache_posts: bool = True):
             name="side chat",
             parent_id=TEXT,
             type=hikari.ChannelType.GUILD_PUBLIC_THREAD,
+            applied_tag_ids=[],
+        ),
+        OTHER_TEXT_THREAD: SimpleNamespace(
+            id=OTHER_TEXT_THREAD,
+            name="another chat",
+            parent_id=TEXT,
+            type=hikari.ChannelType.GUILD_PUBLIC_THREAD,
+            applied_tag_ids=[],
+        ),
+        PRIVATE_THREAD: SimpleNamespace(
+            id=PRIVATE_THREAD,
+            name="secret plans",
+            parent_id=TEXT,
+            type=hikari.ChannelType.GUILD_PRIVATE_THREAD,
+            applied_tag_ids=[],
+        ),
+        NEWS_THREAD: SimpleNamespace(
+            id=NEWS_THREAD,
+            name="release talk",
+            parent_id=NEWS,
+            type=hikari.ChannelType.GUILD_NEWS_THREAD,
             applied_tag_ids=[],
         ),
     }
@@ -372,13 +401,12 @@ async def test_a_post_of_a_forum_that_is_off_stays_off(forum_setup):
     assert POST not in setup.run.channel_states
 
 
-async def test_a_text_channel_thread_does_not_inherit(forum_setup):
-    setup = forum_setup({TEXT: True})
+async def test_a_text_channel_thread_of_a_channel_that_is_off_stays_off(forum_setup):
+    setup = forum_setup({TEXT: False})
 
     await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
 
     assert TEXT_THREAD not in setup.run.channel_states
-    assert str(TEXT) not in setup.service.lookups
 
 
 async def test_an_archived_post_out_of_the_cache_inherits_through_rest(forum_setup):
@@ -1822,3 +1850,346 @@ def test_the_cap_counts_a_rolling_window_per_forum_and_logs_once(caplog):
     # The oldest claim leaves the window: one slot, then full again.
     assert proactive._claim_new_post_wake(run, "10", 1000.0 + window)
     assert not proactive._claim_new_post_wake(run, "10", 1000.0 + window)
+
+
+# --- the threads of a text or announcement channel inherit too (#529) ----------
+
+
+@pytest.mark.parametrize(
+    ("thread", "parent"),
+    [
+        (TEXT_THREAD, TEXT),
+        (PRIVATE_THREAD, TEXT),
+        (NEWS_THREAD, NEWS),
+    ],
+    ids=["public", "private", "announcement"],
+)
+async def test_a_thread_with_no_row_runs_on_its_channels_settings(
+    forum_setup, thread, parent
+):
+    setup = forum_setup({parent: True}, addenda={parent: _addendum("be brief")})
+    name = setup.bot.cache.get_thread(thread).name
+
+    await proactive.on_guild_message(_event(thread, _message(500)))
+    state = setup.run.channel_states[thread]
+    await proactive._run_producer(state)
+
+    context, store = setup.produced[0]
+    # The thread is its own conversation, under its own title, on the parent's
+    # watch instructions.
+    assert context.channel_id == str(thread)
+    assert context.channel_name == name
+    assert [entry.text for entry in store.entries] == ["be brief"]
+
+
+async def test_a_thread_switched_off_on_its_own_stays_off_and_its_siblings_stay_on(
+    forum_setup,
+):
+    setup = forum_setup({TEXT: True, TEXT_THREAD: False})
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive.on_guild_message(_event(OTHER_TEXT_THREAD, _message(501)))
+
+    assert TEXT_THREAD not in setup.run.channel_states
+    assert OTHER_TEXT_THREAD in setup.run.channel_states
+
+
+async def test_a_thread_switched_on_on_its_own_wins_over_a_channel_that_is_off(
+    forum_setup,
+):
+    setup = forum_setup({TEXT: False, TEXT_THREAD: True})
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+
+    assert TEXT_THREAD in setup.run.channel_states
+    assert setup.service.lookups == [str(TEXT_THREAD)]
+
+
+async def test_turning_the_channel_off_turns_its_inheriting_threads_off(forum_setup):
+    setup = forum_setup({TEXT: True})
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    assert TEXT_THREAD in setup.run.channel_states
+    setup.run.channel_states.clear()
+
+    await setup.service.set_enabled(str(GUILD), str(TEXT), False)
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(501)))
+
+    assert TEXT_THREAD not in setup.run.channel_states
+
+
+async def test_a_thread_of_a_channel_with_no_row_at_all_stays_off(forum_setup):
+    setup = forum_setup({})
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+
+    assert TEXT_THREAD not in setup.run.channel_states
+
+
+async def test_two_threads_keep_separate_buffers(forum_setup):
+    setup = forum_setup({TEXT: True})
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive.on_guild_message(_event(OTHER_TEXT_THREAD, _message(501)))
+
+    assert [m.id for m in setup.run.channel_states[TEXT_THREAD].buffer] == ["500"]
+    assert [m.id for m in setup.run.channel_states[OTHER_TEXT_THREAD].buffer] == ["501"]
+
+
+async def test_a_text_threads_first_message_gets_no_forum_post_preamble(forum_setup):
+    setup = forum_setup({TEXT: True})
+    setup.service.new_posts.add(str(TEXT))
+
+    # Only a forum post's opening message shares the post's id; nothing in a
+    # text thread is "a new forum post", whatever its id.
+    await proactive.on_guild_message(
+        _event(TEXT_THREAD, _message(TEXT_THREAD, content="hello"))
+    )
+
+    (message,) = setup.run.channel_states[TEXT_THREAD].buffer
+    assert message.content == "hello"
+    assert setup.run.new_post_wakes == {}
+
+
+async def test_the_channel_row_alone_is_still_a_channel_the_agent_acts_in(forum_setup):
+    setup = forum_setup({TEXT: True}, respond_in=(TEXT,))
+
+    await proactive.on_guild_message(_event(TEXT, _message(500)))
+
+    assert TEXT in setup.run.channel_states
+    assert setup.service.lookups == [str(TEXT)]
+
+
+async def test_a_thread_is_admitted_by_the_wake_as_its_own_channel(forum_setup):
+    setup = forum_setup(
+        {TEXT: True},
+        addenda={TEXT: _addendum("be brief")},
+        respond_in=(TEXT_THREAD,),
+    )
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive._run_producer(setup.run.channel_states[TEXT_THREAD])
+
+    await _wake(setup)
+
+    (consumer,) = setup.consumers
+    assert consumer.at_start[str(TEXT_THREAD)] == "side chat (thread in #general)"
+    assert consumer.at_start[str(TEXT)] == "general"
+    store = consumer.deps.channel_instruction_store(str(TEXT_THREAD))
+    assert store is consumer.deps.channel_instruction_store(str(TEXT))
+    # The reply goes into the thread.
+    (call,) = setup.bot.rest.create_message.await_args_list
+    assert call.args[0] == TEXT_THREAD
+
+
+async def test_a_thread_met_mid_wake_has_its_channels_watch_instructions(forum_setup):
+    setup = forum_setup(
+        {TEXT: True},
+        addenda={TEXT: _addendum("be brief")},
+        midrun=(_later_mention(OTHER_TEXT_THREAD),),
+    )
+    await forum_posts.forum_parents(setup.bot).parent_for(str(OTHER_TEXT_THREAD))
+    await proactive.on_guild_message(_event(TEXT, _message(500)))
+    await proactive._run_producer(setup.run.channel_states[TEXT])
+
+    await _wake(setup)
+
+    deps = setup.consumers[0].deps
+    assert deps.enabled_channels[str(OTHER_TEXT_THREAD)] == (
+        "another chat (thread in #general)"
+    )
+    store = deps.channel_instruction_store(str(OTHER_TEXT_THREAD))
+    assert "be brief" in [entry.text for entry in store.entries]
+
+
+async def test_a_thread_switched_off_after_it_queued_is_not_admitted(forum_setup):
+    setup = forum_setup(
+        {TEXT: True},
+        respond_in=(OTHER_TEXT_THREAD,),
+        midrun=(_later_mention(OTHER_TEXT_THREAD),),
+    )
+    await forum_posts.forum_parents(setup.bot).parent_for(str(OTHER_TEXT_THREAD))
+    await proactive.on_guild_message(_event(TEXT, _message(500)))
+    await proactive._run_producer(setup.run.channel_states[TEXT])
+
+    await setup.service.set_enabled(str(GUILD), str(OTHER_TEXT_THREAD), False)
+    await _wake(setup)
+
+    (consumer,) = setup.consumers
+    assert str(OTHER_TEXT_THREAD) not in consumer.deps.enabled_channels
+    setup.bot.rest.create_message.assert_not_awaited()
+
+
+async def test_a_thread_of_a_channel_that_went_off_is_not_admitted(forum_setup):
+    # Only the forum is on: a text thread's parent is not among the rows.
+    setup = forum_setup(
+        {FORUM: True},
+        respond_in=(OTHER_TEXT_THREAD,),
+        midrun=(_later_mention(OTHER_TEXT_THREAD),),
+    )
+    await forum_posts.forum_parents(setup.bot).parent_for(str(OTHER_TEXT_THREAD))
+    await proactive.on_guild_message(_event(POST, _message(500)))
+    await proactive._run_producer(setup.run.channel_states[POST])
+
+    await _wake(setup)
+
+    (consumer,) = setup.consumers
+    assert str(OTHER_TEXT_THREAD) not in consumer.deps.enabled_channels
+
+
+async def test_an_opted_out_authors_thread_title_never_reaches_the_agent(
+    forum_setup, blocked_users_list_loaded
+):
+    setup = forum_setup({TEXT: True}, respond_in=(TEXT_THREAD,))
+    setup.bot.cache.get_thread(TEXT_THREAD).owner_id = 4242
+    blocked_users_list_loaded.load(1, ["4242"])
+
+    await proactive.on_guild_message(
+        _event(TEXT_THREAD, _message(501, content="<@999> any ideas?", mentions=(999,)))
+    )
+    await proactive._run_producer(setup.run.channel_states[TEXT_THREAD])
+    await _wake(setup)
+
+    label = setup.consumers[0].at_start[str(TEXT_THREAD)]
+    assert "side chat" not in label
+    assert forum_posts.HIDDEN_POST_TITLE in label
+    assert label.endswith("(thread in #general)")
+
+
+async def test_the_classic_chat_bot_stays_out_of_an_enabled_channels_threads(
+    forum_setup,
+):
+    from smarter_dev.bot.plugins import mention
+
+    setup = forum_setup({TEXT: True, OTHER_TEXT_THREAD: False})
+
+    def event(channel_id):
+        return SimpleNamespace(guild_id=GUILD, channel_id=channel_id)
+
+    assert await mention._proactive_channel(setup.bot, event(TEXT_THREAD)) is True
+    assert await mention._proactive_channel(setup.bot, event(PRIVATE_THREAD)) is True
+    assert await mention._proactive_channel(setup.bot, event(OTHER_TEXT_THREAD)) is False
+
+
+async def test_off_in_a_text_thread_turns_off_just_that_thread(forum_setup, moderator):
+    setup = forum_setup({TEXT: True})
+
+    await proactive.proactive_off.callback(_ctx(TEXT_THREAD, whole_forum=False))
+
+    assert setup.service.set_calls == [(str(GUILD), str(TEXT_THREAD), False)]
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive.on_guild_message(_event(OTHER_TEXT_THREAD, _message(501)))
+    assert TEXT_THREAD not in setup.run.channel_states
+    assert OTHER_TEXT_THREAD in setup.run.channel_states
+
+
+async def test_whole_forum_inside_a_text_thread_is_refused(forum_setup, moderator):
+    setup = forum_setup({TEXT: True})
+    ctx = _ctx(TEXT_THREAD, whole_forum=True)
+
+    await proactive.proactive_on.callback(ctx)
+
+    assert ctx.respond.await_args.args[0] == proactive.NOT_A_FORUM_POST_MESSAGE
+    assert setup.service.set_calls == []
+
+
+async def test_status_in_a_text_thread_says_it_runs_on_the_channel(
+    forum_setup, moderator
+):
+    forum_setup({TEXT: True})
+    ctx = _ctx(TEXT_THREAD, whole_forum=False)
+
+    await proactive.proactive_status.callback(ctx)
+
+    body = ctx.respond.await_args.args[0]
+    assert "**on**" in body
+    assert f"(from this thread's channel <#{TEXT}>)" in body
+    assert "New posts in this forum" not in body
+
+
+async def test_recovery_leaves_an_inheriting_thread_to_its_next_message(forum_setup):
+    setup = forum_setup({TEXT: True})
+    await proactive._recover_channels(setup.run)
+    assert TEXT_THREAD not in setup.run.channel_states
+
+
+# --- an external guild: a worker must say it runs text-channel threads ---------
+
+
+async def test_an_external_guilds_text_thread_is_held_without_a_thread_worker(
+    forum_setup, monkeypatch
+):
+    setup = forum_setup({TEXT: True})
+    # A worker that runs forum posts but not text-channel threads would take
+    # the thread for a channel it does not watch and drop it.
+    redis = _Redis({proactive.FORUM_POSTS_CAPABILITY_KEY})
+    _external(setup, monkeypatch, redis)
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive.on_guild_message(_event(TEXT, _message(501)))
+
+    assert TEXT_THREAD not in setup.run.channel_states
+    assert TEXT in setup.run.channel_states
+
+
+async def test_an_external_guilds_text_thread_runs_once_a_worker_says_it_can(
+    forum_setup, monkeypatch
+):
+    setup = forum_setup({TEXT: True})
+    redis = _Redis({proactive.CHANNEL_THREADS_CAPABILITY_KEY})
+    _external(setup, monkeypatch, redis)
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(501)))
+
+    assert TEXT_THREAD in setup.run.channel_states
+    assert redis.checks == 1
+    assert proactive.CHANNEL_THREADS_CAPABILITY_KEY == (
+        "proactive:v1:capability:channel-threads"
+    )
+
+
+async def test_a_thread_with_its_own_row_is_not_held(forum_setup, monkeypatch):
+    setup = forum_setup({TEXT_THREAD: True})
+    _external(setup, monkeypatch, _Redis())
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+
+    assert TEXT_THREAD in setup.run.channel_states
+
+
+async def test_an_external_guilds_text_thread_goes_where_only_a_thread_worker_reads(
+    forum_setup, monkeypatch
+):
+    import fakeredis.aioredis
+
+    from smarter_dev.bot.proactive import redis_queue
+
+    setup = forum_setup({TEXT: True})
+    redis = fakeredis.aioredis.FakeRedis()
+    await redis.set(proactive.CHANNEL_THREADS_CAPABILITY_KEY, b"1")
+    _external(setup, monkeypatch, redis)
+
+    await proactive.on_guild_message(_event(TEXT_THREAD, _message(500)))
+    await proactive._run_producer(setup.run.channel_states[TEXT_THREAD])
+    await proactive.on_guild_message(_event(TEXT, _message(501)))
+    await proactive._run_producer(setup.run.channel_states[TEXT])
+
+    guild = str(GUILD)
+    assert await _published_channels(
+        redis, redis_queue.forum_wake_stream_key(guild)
+    ) == [str(TEXT_THREAD)]
+    assert await _published_channels(redis, redis_queue.wake_stream_key(guild)) == [
+        str(TEXT)
+    ]
+
+
+async def test_status_in_a_held_text_thread_says_why(
+    forum_setup, monkeypatch, moderator
+):
+    setup = forum_setup({TEXT: True})
+    _external(setup, monkeypatch, _Redis())
+    ctx = _ctx(TEXT_THREAD, whole_forum=False)
+
+    await proactive.proactive_status.callback(ctx)
+
+    body = ctx.respond.await_args.args[0]
+    assert "**off**" in body and "can't answer threads yet" in body
