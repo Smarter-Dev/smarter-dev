@@ -253,8 +253,8 @@ async def _proactive_channel(bot: Any, event: hikari.MessageCreateEvent) -> bool
     A proactive-enabled channel belongs entirely to the proactive plugin: no
     mention, reply, auto-respond or observe path here may run. Fail-soft the
     other way from auto-respond: a lookup failure means "not proactive", so
-    an API blip never silences the classic chat bot. A post in a forum the
-    proactive agent runs for whole counts too, unless the post is off.
+    an API blip never silences the classic chat bot. A thread of a forum or
+    channel the proactive agent runs counts too, unless the thread is off.
     """
     service = _proactive_service(bot)
     if service is None:
