@@ -646,7 +646,9 @@ def generate_icon(theme=None):
     if theme is not None:
         # same hat as the banner; it is part of the logo layer so it holds still
         # while traces and snow animate
-        brain_layer = theme_banner_hat(brain_layer, 0, 0, brain_layer)
+        brain_layer = theme_banner_hat(brain_layer, 0, 0, brain_layer,
+                                       dx=theme["icon_hat_dx"],
+                                       scale=theme["icon_hat_scale"])
         return theme_icon_finish(traces, brain_layer, theme)
 
     # Render frames
@@ -696,6 +698,10 @@ CHRISTMAS = {
     "dev": PRIMARY_CYAN,
     "icon_brain_scale": 0.67,
     "icon_brain_dy": 0,
+    # the brim is tilted, so covering both of the glyph's top corners takes a
+    # slightly wider hat nudged right (banner placement is dx=0, scale=1.0)
+    "icon_hat_dx": 4,
+    "icon_hat_scale": 1.12,
     "icon_trace_alpha": 0.85,
 }
 
@@ -855,14 +861,18 @@ def _santa_hat(size):
     return im.resize((size, int(size * 0.9)), Image.Resampling.LANCZOS)
 
 
-def theme_banner_hat(img, bx, by, brain):
-    """Santa hat sized to the logo glyph, brim on its top edge, tilted like it's worn."""
+def theme_banner_hat(img, bx, by, brain, dx=0, scale=1.0):
+    """Santa hat sized to the logo glyph, brim on its top edge, tilted like it's worn.
+
+    `dx` (px) and `scale` nudge the hat sideways / widen it; the defaults are the
+    banner's placement, so the banner output does not depend on them.
+    """
     l, t, r, _b = brain.split()[3].point(lambda v: 255 if v > 110 else 0).getbbox()
     gw = r - l
-    hat = _santa_hat(int(gw * 1.0)).rotate(-10, expand=True,
-                                           resample=Image.Resampling.BICUBIC)
+    hat = _santa_hat(int(gw * scale)).rotate(-10, expand=True,
+                                             resample=Image.Resampling.BICUBIC)
     # brim sits ~85% of the way down the hat image; overlap the glyph top by a few px
-    x = bx + l + gw // 2 - hat.width // 2 + 3
+    x = bx + l + gw // 2 - hat.width // 2 + 3 + dx
     y = by + t - int(hat.height * 0.80) + 10
     img.alpha_composite(hat, (x, y))
     return img
