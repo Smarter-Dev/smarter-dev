@@ -342,7 +342,12 @@ async def test_a_ring_no_awaits_and_acts_on_the_dm_question():
     case = _case_for([post], {EVENT_PROMOTION: (False, 0.9), DM_REQUEST: (True, 0.95)})
     case.reads.now = post.posted_at
     evaluation = await _coordinator(case, calls).evaluate(post, case.policy)
-    assert [c["fields"] for c in calls.jev] == [["promotes_event"], ["dm_request"]]
+    # The two requests run side by side on a thread pool, so the order they
+    # reach the scripted model is not fixed: compare them as a set.
+    assert sorted(c["fields"] for c in calls.jev) == [
+        ["dm_request"],
+        ["promotes_event"],
+    ]
     assert evaluation.decision.targets[NEWCOMER.id].rules == [rules.DM_REQUEST]
 
 
