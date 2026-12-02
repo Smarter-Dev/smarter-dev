@@ -165,7 +165,8 @@ class RecentPosts:
 
     The same notes the handler dispatch keeps in Redis for scam-banner
     (``handler_recent_messages``): where, when and a hash of how it looked,
-    never the text.
+    plus the post's reduced text (at most 400 characters, in memory only,
+    never stored) so a near copy can be matched by similarity (#561).
     """
 
     def __init__(self) -> None:
