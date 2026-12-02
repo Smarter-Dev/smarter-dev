@@ -414,8 +414,7 @@ def scam_lure(content: str) -> bool:
 DM_REQUEST_REASON = "asked members to DM the author"
 #: The warning's text, as the member is told by DM and mod history shows it.
 DM_REQUEST_WARNING = (
-    "Asking members to DM you isn't allowed in this server, "
-    "so your message was removed. Keep it in the channel."
+    "Your message was deleted because asking members to DM you breaks the server rules."
 )
 #: What decides which messages are shown to the model at all: any way of
 #: saying "DM/PM me", "my DMs are open", "hit me up", "message me", "reach out
