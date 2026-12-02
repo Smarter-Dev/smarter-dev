@@ -43,6 +43,9 @@ BUMP_CHANNEL = "bump_channel"
 #: New with the coordinator (Zech, Oct 23 22:36), no legacy actor behind it:
 #: a member's ``@everyone``/``@here`` is removed.
 MASS_MENTION = "mass_mention"
+#: A member's message asking others to DM the author is removed and the
+#: member warned (the classifier's ``dm_request`` label decides).
+DM_REQUEST = "dm_request"
 RULES = (
     SPAM_ENGINE,
     ATTACHMENT_FILTER,
@@ -51,6 +54,7 @@ RULES = (
     EDIT_PING,
     BUMP_CHANNEL,
     MASS_MENTION,
+    DM_REQUEST,
 )
 
 

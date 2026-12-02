@@ -7,8 +7,10 @@ from datetime import timedelta
 from smarter_dev.bot.moderation_coordinator.classifier import PER_AUTHOR
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import BUDGET
+from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import AuthorHistory
+from smarter_dev.bot.moderation_coordinator.model import Sanction
 from smarter_dev.bot.moderation_coordinator.replay import ReplayCase
 from smarter_dev.bot.moderation_coordinator.replay import ReplayReads
 from smarter_dev.bot.moderation_coordinator.replay import replay
@@ -251,3 +253,77 @@ async def test_a_raid_past_the_budget_reads_no_ring_history():
     assert requests == 20
     assert len(refused) == 100
     assert reads.window_reads == requests
+
+
+# -- asking members to DM the author (#540) -----------------------------------
+
+REGULAR = Member("erin", 4, NOW - timedelta(days=900), NOW - timedelta(days=800))
+RECRUIT = "Looking for modders for our project. Dm me if interested"
+
+
+async def _dm_case(text=RECRUIT, *, answer=True, confidence=0.95, staff=None, **over):
+    case = ReplayCase(
+        name="dm request",
+        policy=policy(ring=None, **{"dm_request": True, **over}),
+        messages=[say(REGULAR, text, NOW)],
+        answers={DM_REQUEST: (answer, confidence), SCAM: (False, 0.9)},
+        reads=ReplayReads(staff=staff or {}),
+    )
+    return await replay(case)
+
+
+async def test_a_dm_request_the_model_confirms_is_removed_and_warned():
+    result = await _dm_case()
+
+    decision = result.evaluations[0].decision
+    target = decision.targets[REGULAR.id]
+    assert list(target.rules) == [rules_name()]
+    assert target.sanction == Sanction(gw.WARN)  # no timeout, no ban
+    assert result.calls.total == 1
+
+
+def rules_name() -> str:
+    from smarter_dev.bot.moderation_coordinator.ownership import DM_REQUEST as name
+
+    return name
+
+
+async def test_a_no_or_an_unsure_answer_does_nothing():
+    for answer, confidence in ((False, 0.95), (True, 0.4)):
+        result = await _dm_case(answer=answer, confidence=confidence)
+        assert result.evaluations[0].decision.targets == {}
+        assert result.calls.total == 1
+
+
+async def test_a_message_without_the_gate_text_is_never_sent_to_the_model():
+    result = await _dm_case("The tournament mod is great, see you at 5 pm")
+    assert result.calls.total == 0
+    assert result.evaluations[0].decision.targets == {}
+
+
+async def test_the_rule_off_costs_no_request():
+    result = await _dm_case(dm_request=False)
+    assert result.calls.total == 0
+    assert result.evaluations[0].decision.targets == {}
+
+
+async def test_the_rule_in_evaluate_mode_asks_but_enforces_nothing():
+    from smarter_dev.bot.moderation_coordinator.ownership import DM_REQUEST as name
+
+    result = await _dm_case(enforced=frozenset())
+    evaluation = result.evaluations[0]
+    assert result.calls.total == 1
+    assert name in evaluation.decision.targets[REGULAR.id].rules  # recorded
+    assert not policy(enforced=frozenset()).enforces(name)
+
+
+async def test_the_rule_is_scoped_to_its_channels():
+    result = await _dm_case(dm_request_channel_ids=frozenset({"1"}))
+    assert result.calls.total == 0
+    assert result.evaluations[0].decision.targets == {}
+
+
+async def test_staff_are_never_sent_to_the_model_for_it():
+    result = await _dm_case(staff={REGULAR.id: "holds a staff permission"})
+    assert result.calls.total == 0
+    assert result.evaluations[0].decision.targets == {}

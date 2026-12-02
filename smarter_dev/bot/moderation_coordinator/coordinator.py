@@ -50,6 +50,7 @@ from smarter_dev.bot.moderation_coordinator.decide import decide
 from smarter_dev.bot.moderation_coordinator.decide import enforceable
 from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
+from smarter_dev.bot.moderation_coordinator.model import EVENT_PROMOTION
 from smarter_dev.bot.moderation_coordinator.model import PROMOTIONAL_SPAM
 from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import TIMEOUT
@@ -61,6 +62,7 @@ from smarter_dev.bot.moderation_coordinator.model import Provisional
 from smarter_dev.bot.moderation_coordinator.model import RecentPost
 from smarter_dev.bot.moderation_coordinator.model import RuleHit
 from smarter_dev.bot.moderation_coordinator.model import Verdicts
+from smarter_dev.bot.moderation_coordinator.model import participant_label
 from smarter_dev.bot.moderation_coordinator.policy import GuildPolicy
 from smarter_dev.bot.moderation_coordinator.policy import in_scope
 from smarter_dev.bot.moderation_coordinator.state import RecentPosts
@@ -199,8 +201,87 @@ def facts_hash(facts: MessageFacts) -> str:
     )
 
 
+#: The rule that acts on a confident yes to each label, on the author's own
+#: message. A ``participant:*`` answer about another member (and it only
+#: counts when the ring ad itself is a yes) and a bad-faith one (it only
+#: shapes a promotional-spam sanction) do not act alone. The author's own
+#: ``participant:*`` answer does: see :func:`_acts_on_author`.
+_ACTS_UNDER = {
+    SCAM: mp.SCAM_GATE,
+    ABUSE: mp.SCAM_GATE,
+    PROMOTIONAL_SPAM: mp.SCAM_GATE,
+    EVENT_PROMOTION: mp.SPAM_RING,
+}
+
+
+def _acts_on_author(
+    result: ClassifierResult, policy: GuildPolicy, author_id: str
+) -> bool:
+    """Whether the request's confident yes leads to an enforced action on
+    this author's message: a yes whose rule the policy enforces.
+
+    The author's own ``participant:<author_id>`` yes (the ring follow-up asks
+    it) times this author out and deletes this message under the ring rule, so
+    it counts as acting under ``spam_ring``; the same answer about another id
+    does not.
+
+    Known gap: when ``sanctions.allowed`` later strips the sanction of a
+    cancelling yes (a ban that is not allowed, say), the post is still deleted
+    but the member gets no DM-request warning, because the DM question was
+    already dropped.
+    """
+    own = participant_label(author_id)
+    return any(
+        verdict.yes
+        and policy.enforces(
+            mp.SPAM_RING if label == own else _ACTS_UNDER.get(label, "")
+        )
+        for label, verdict in result.verdicts.items()
+    )
+
+
 class Coordinator:
     """One process's coordinator: its own state, one classifier."""
+
+    async def _classify_with_dm(
+        self,
+        request: ClassifierRequest,
+        dm_request: ClassifierRequest,
+        policy: GuildPolicy,
+    ) -> tuple[ClassifierResult, ClassifierResult | None]:
+        """The request, and the DM question in a request of its own (#540).
+
+        Both are asked at once, the first charged first: with budget for one
+        request the scam check runs and the DM answer is unknown. The DM
+        question is always its own Jev request, never part of the first.
+
+        The DM request is dropped, without waiting for it, only when the first
+        one has a confident yes on this author's own message under a rule the
+        policy enforces (:func:`_acts_on_author`): that action is on its way,
+        and a warning is the lesser sanction. In every other case the DM
+        request is awaited: with no confident yes the first request's verdict
+        waits for the DM answer, up to the same deadline as any request (a
+        slow DM answer delays it that long, and a late one is unknown); a yes
+        under a rule in evaluate, or about another member (``participant:<other
+        id>``), acts on nothing here, so the DM answer is still recorded and acted on.
+        Whatever goes wrong with the DM request leaves no DM verdict (unknown,
+        nothing done).
+        """
+        first = asyncio.ensure_future(self.classifier.classify(request))
+        second = asyncio.ensure_future(self.classifier.classify(dm_request))
+        try:
+            result = await first
+        except BaseException:
+            second.cancel()
+            raise
+        if _acts_on_author(result, policy, request.author_id):
+            second.cancel()
+            return result, None
+        try:
+            return result, await second
+        except Exception:  # noqa: BLE001 — the DM check never blocks the other
+            logger.warning("The DM-request check failed", exc_info=False)
+            return result, None
 
     def __init__(
         self,
@@ -621,6 +702,20 @@ class Coordinator:
                         facts.guild_id, facts.author_id, burst_anchor
                     )
 
+        # A message that asks readers to DM its author (#540): shown to the
+        # model when its text could say so; the model makes the call. It is
+        # asked in a request of its own.
+        dm_review = None
+        if (
+            policy.dm_request
+            and in_scope(policy.dm_request_channel_ids, facts.channel_id)
+            and rules.dm_request_gate(facts)
+            and not await author_is_staff()
+        ):
+            dm_review = rules.DmRequestReview(
+                facts, warn=policy.document.rules.dm_request.warn
+            )
+
         ring_pending = None
         ring = policy.ring
         if (
@@ -813,6 +908,24 @@ class Coordinator:
             labels.add(BAD_FAITH)
         if ring_pending is not None:
             labels |= ring_pending.labels
+        dm_request = None
+        if dm_review is not None:
+            # The DM question is always a Jev request of its own, carrying
+            # only that question: it is never added to a request another rule
+            # asks (the ring's and the promotion's stay what they are, and so
+            # does the Haiku one), whatever backend those go to. Metered and
+            # budgeted like any other.
+            dm_request = ClassifierRequest(
+                guild_id=facts.guild_id,
+                channel_id=facts.channel_id,
+                author_id=facts.author_id,
+                labels=dm_review.labels,
+                content=facts.content,
+                acting=policy.acting,
+                limits=budget_limits(policy),
+                deadline=deadline if policy.revision is not None else None,
+                dm_context=rules.dm_context(facts),
+            )
         # A Haiku request also describes the message, in case it is deleted
         # (#378): the description is free there, and copies share it.
         summarize = (
@@ -850,8 +963,14 @@ class Coordinator:
             ring_only_backend=policy.document.classifier.ring_only_backend,
             summarize=summarize,
         )
+        dm_result = None
         try:
-            result = await self.classifier.classify(request)
+            if dm_request is None:
+                result = await self.classifier.classify(request)
+            else:
+                result, dm_result = await self._classify_with_dm(
+                    request, dm_request, policy
+                )
         except BaseException:
             if first_asker is not None:
                 # Copies waiting on this check get no answer: unknown.
@@ -869,6 +988,8 @@ class Coordinator:
                 facts.guild_id, facts.author_id, key, summary_claim, result.summary
             )
         verdicts = Verdicts(result.verdicts).merged(reused)
+        if dm_result is not None:
+            verdicts = verdicts.merged(dm_result.verdicts)
         if earlier is not None and scam_review is not None:
             # An escalated copy whose own check found nothing (a spent
             # budget, a timeout) is judged on its post's answer.
@@ -922,6 +1043,10 @@ class Coordinator:
                 else "Jev",
             )
             hits += promo_hits
+            review += lines
+        if dm_review is not None:
+            dm_hits, lines = dm_review.resolve(verdicts)
+            hits += dm_hits
             review += lines
         if scam_review is not None:
             # Read the copies again: the verdict outlasts a burst, so a copy

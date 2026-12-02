@@ -170,6 +170,32 @@ def _attachments(message: Any) -> tuple[Attachment, ...]:
     )
 
 
+def _reply_to(message: Any, earlier: Any = None) -> str | None:
+    """The message this one replies to, as ``name: text``, from the event alone
+    (no fetch). A reply whose target the gateway did not send is
+    ``(unavailable)``; an edit's update may leave the reply out, so the
+    message it replaced is read for it."""
+    for source in (message, earlier):
+        if source is None:
+            continue
+        replied = getattr(source, "referenced_message", None)
+        text = getattr(replied, "content", None) if replied else None
+        if text:
+            name = getattr(getattr(replied, "author", None), "username", None)
+            return f"{name or 'someone'}: {text}"
+        if getattr(source, "message_reference", None):
+            return "(unavailable)"
+    return None
+
+
+def _in_thread(event: Any) -> bool:
+    """Whether the event's channel is a thread the bot's cache knows."""
+    try:
+        return event.app.cache.get_thread(event.channel_id) is not None
+    except Exception:  # noqa: BLE001 — a cache miss is "not a thread", never a crash
+        return False
+
+
 def facts_from_message(
     *,
     guild_id: Any,
@@ -178,6 +204,8 @@ def facts_from_message(
     member: Any,
     is_edit: bool,
     now: float,
+    in_thread: bool = False,
+    earlier: Any = None,
 ) -> MessageFacts:
     author = message.author
     content = message.content or ""
@@ -201,6 +229,8 @@ def facts_from_message(
         is_edit=is_edit,
         author_is_bot=bool(getattr(author, "is_bot", False)),
         is_webhook=getattr(message, "webhook_id", None) is not None,
+        reply_to=_reply_to(message, earlier),
+        in_thread=in_thread,
     )
 
 
@@ -1034,6 +1064,7 @@ class ModerationShadow:
                 member=event.member,
                 is_edit=False,
                 now=self._clock(),
+                in_thread=_in_thread(event),
             )
         )
 
@@ -1057,6 +1088,8 @@ class ModerationShadow:
                 member=event.member or None,
                 is_edit=True,
                 now=self._clock(),
+                in_thread=_in_thread(event),
+                earlier=old,
             )
         )
 

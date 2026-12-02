@@ -239,7 +239,9 @@ async def test_an_imported_guild_runs_nothing_until_a_rule_is_switched_on(triage
     policy = await load_policy(GUILD)
     assert policy.revision == 1 and policy.acting
     assert policy.spam is None and policy.ring is None and policy.attachments is None
-    assert not (policy.scam_gate or policy.edit_ping or policy.mass_mention)
+    assert not (
+        policy.scam_gate or policy.edit_ping or policy.mass_mention or policy.dm_request
+    )
     assert policy.enforced == frozenset()
     assert await triage_config.load_triage_config(GUILD) is None
 

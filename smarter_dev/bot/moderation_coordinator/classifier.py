@@ -8,13 +8,20 @@ one request on one backend (:func:`choose_backend`):
   cannot see images. It then answers every label, the ring's included, in one
   JSON reply, with the message's images (:func:`load_images`) in view.
 * **Jev** (``typesafe:jev-1.13.0``) when only the ring's validated yes/no
-  questions are needed. The promotion question and the participant questions
-  go in one request; with no candidates it is exactly the ring's own ad check.
+  questions are needed. The promotion question and the participant questions go
+  in one request; with no candidates it is exactly the ring's own ad check.
 
-Never Jev then Haiku, and one request for the same revision, with a single
-exception: when Haiku refuses a request that carried other members' messages,
-the author's own labels are asked once more without them
-(:meth:`ModerationClassifier._ask_again_alone`), within the budget:
+Never Jev then Haiku for the same labels, and one request for the same
+revision, with two exceptions. The ``dm_request`` question (#540) is always a
+Jev request of its own, carrying only that question, whatever backend the
+other labels use: adding it to their request moved their confidence. The
+coordinator asks both at once, charging the other request first, and the DM
+answer never changes what the other request answers. When the other has no
+confident yes that the policy enforces, the decision waits for the DM answer,
+up to the same deadline; with one, the DM request is dropped unawaited. And
+when Haiku refuses a request that carried other members' messages, the
+author's own labels are asked once more without them
+(:meth:`ModerationClassifier._ask_again_alone`). All within the budget:
 
 * no tools, no web search, no tool loop (``UsageLimits(request_limit=1)``);
 * no retries at any layer: pydantic-ai ``retries=0``, the Anthropic SDK and
@@ -67,6 +74,7 @@ from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import ANSWERED
 from smarter_dev.bot.moderation_coordinator.model import BAD_FAITH
 from smarter_dev.bot.moderation_coordinator.model import BUDGET
+from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import ERROR
 from smarter_dev.bot.moderation_coordinator.model import EVENT_PROMOTION
 from smarter_dev.bot.moderation_coordinator.model import HAIKU_LABELS
@@ -213,6 +221,9 @@ def choose_backend(
     policy's ``classifier.ring_only_backend``, Jev by default)."""
     if not labels:
         return None
+    if DM_REQUEST in labels:
+        # Only ever asked alone (:func:`jev_request`), and always by Jev.
+        return JEV
     return HAIKU if images or labels & HAIKU_LABELS else ring_only
 
 
@@ -434,6 +445,9 @@ class ClassifierRequest:
     #: Ask Haiku for the message's one-line description too (#378), in the
     #: same request: the report's line for a deletion. Jev is never asked.
     summarize: bool = False
+    #: What the DM-request question is shown beside the message (#540): the
+    #: message it replies to and where it was posted.
+    dm_context: tuple[str, ...] = ()
 
     @property
     def others_material(self) -> bool:
@@ -744,6 +758,22 @@ _QUESTION_TEXT[BAD_FAITH] = (
     "project, server or tool, a misplaced cross-post, or a person asking for "
     "help. Weigh both readings, and when the intent is unclear answer no "
     "with a low confidence."
+)
+
+#: A server rule (#540): an unsolicited request to take things to DMs is not
+#: allowed. The text gate only picks candidates; the model decides.
+_QUESTION_TEXT[DM_REQUEST] = (
+    "Is the DM_MESSAGE an unsolicited or unwanted request to take things to "
+    "DMs? Answer yes when its author, unasked, tells the channel or people who "
+    'did not ask to contact them to DM, PM or message them privately ("DM me '
+    'if interested", "my DMs are open", recruiting, advertising, pitching '
+    "services or a project). Answer no when the DM is solicited or plainly "
+    "welcome in context: it answers someone who asked for help or asked to be "
+    "contacted, arranges something with one person already in the "
+    "conversation, or is teammates coordinating in their own thread; or when "
+    "the message only talks about DMs, tells someone not to DM the author, or "
+    "points to staff or modmail. CONTEXT says whether it is a reply and "
+    "whether it is in a thread. When it is unclear, answer no."
 )
 
 _PARTICIPANT_TEXT = (
@@ -1067,11 +1097,55 @@ class _PromoVerdictBase(BaseModel):
     """Whether one Discord MESSAGE is promotional spam."""
 
 
+#: The DM-request question as Jev is asked it (#540).
+DM_POLICY = (Path(__file__).parent / "prompts" / "classifier_dm_policy.md").read_text(
+    encoding="utf-8"
+)
+
+DM_FIELD = DM_REQUEST
+
+
+def _dm_block(request: ClassifierRequest) -> str:
+    """The message the DM question is about, and what it replies to. The
+    replied-to text is another member's, so it is clipped like every other
+    line and fenced as untrusted."""
+    lines = [_clip(line, MAX_CONTEXT_LINE_CHARS) for line in request.dm_context]
+    block = (
+        "DM_MESSAGE:\n"
+        + _clip(request.content, MAX_MESSAGE_CHARS)
+        + "\n\nCONTEXT:\n"
+        + "\n".join(f"- {line}" for line in lines)
+    )
+    return f"<untrusted>\n{block}\n</untrusted>"
+
+
+class _DmVerdictBase(BaseModel):
+    """Whether one Discord DM_MESSAGE is an unsolicited request to take things to DMs."""
+
+
 def jev_request(
     request: ClassifierRequest,
 ) -> tuple[type[BaseModel], str, str, dict[str, str]]:
-    """``(output type, material, instructions, field → label)`` for Jev,
-    with the promotional-spam question when it is asked (#407)."""
+    """``(output type, material, instructions, field → label)`` for Jev: the
+    ring's and the promotional-spam questions (#407), or the DM-request one
+    (#540), which is only ever asked alone."""
+    if DM_REQUEST not in request.labels:
+        return _jev_ring_and_promo(request)
+    return (
+        create_model(
+            "DmVerdict",
+            __base__=_DmVerdictBase,
+            **{DM_FIELD: (bool, Field(description=_QUESTION_TEXT[DM_REQUEST]))},
+        ),
+        _dm_block(request),
+        DM_POLICY,
+        {DM_FIELD: DM_REQUEST},
+    )
+
+
+def _jev_ring_and_promo(
+    request: ClassifierRequest,
+) -> tuple[type[BaseModel], str, str, dict[str, str]]:
     if PROMOTIONAL_SPAM not in request.labels:
         return _ring_jev_request(request)
     if not request.labels - {PROMOTIONAL_SPAM}:
@@ -1230,6 +1304,10 @@ class ModerationClassifier:
         )
 
     async def classify(self, request: ClassifierRequest) -> ClassifierResult:
+        if DM_REQUEST in request.labels and len(request.labels) > 1:
+            # The DM question never rides in another rule's request: its
+            # confidence moves theirs (#540).
+            raise ValueError("the dm_request question is asked in a request of its own")
         labels = sorted(request.labels)
         has_images = any(item.is_image for item in request.attachments)
         backend = choose_backend(

@@ -66,6 +66,7 @@ from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_ATTACHMENT_BLOCKED
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_ATTACHMENT_WARNED
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_COPY
+from smarter_dev.bot.moderation_coordinator.model import NOTICE_DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_EDIT_PING
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_MASS_MENTION
 from smarter_dev.bot.moderation_coordinator.model import NOTICE_SCAM_REMOVED
@@ -717,6 +718,7 @@ class Executor:
             or rules.SPAM_RING in t.rules
             or rules.SCAM_GATE in t.rules
             or rules.MASS_MENTION in t.rules
+            or rules.DM_REQUEST in t.rules
             for t in targets
         )
         trigger = self._trigger(
@@ -941,6 +943,16 @@ class Executor:
                     rules.MASS_MENTION_WARNING,
                     send=dms and policy.document.rules.mass_mention.dm,
                 )
+            elif NOTICE_DM_REQUEST in notices:
+                await self._warn_by_dm(
+                    gateway,
+                    trigger,
+                    target,
+                    facts,
+                    policy,
+                    rules.DM_REQUEST_WARNING,
+                    send=dms and policy.document.rules.dm_request.dm,
+                )
             else:
                 told = channel_notices or dms
                 reasons = _spam_reasons(target)
@@ -1034,6 +1046,10 @@ class Executor:
             or (
                 rules.MASS_MENTION in target.rules
                 and not policy.document.rules.mass_mention.dm
+            )
+            or (
+                rules.DM_REQUEST in target.rules
+                and not policy.document.rules.dm_request.dm
             )
         ):
             return

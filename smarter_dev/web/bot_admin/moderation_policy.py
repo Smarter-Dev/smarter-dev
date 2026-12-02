@@ -98,6 +98,7 @@ RULE_TITLES = {
     mp.EDIT_PING: "Edit-ping",
     mp.BUMP_CHANNEL: "Bump channel",
     mp.MASS_MENTION: "@everyone / @here",
+    mp.DM_REQUEST: "DM requests",
 }
 RULE_HELP = {
     mp.SPAM_ENGINE: "Message rate, channel spread, duplicates, mass mentions, "
@@ -112,6 +113,20 @@ RULE_HELP = {
     mp.BUMP_CHANNEL: "Members' messages in the Disboard bump channel: removed. "
     "These channels are the rule; none listed is no bump channel.",
     mp.MASS_MENTION: "@everyone/@here from a member, outside code: removed.",
+    mp.DM_REQUEST: "A member's message asking others to DM them, when the "
+    "classifier decides it is unsolicited or unwanted (it sees the message "
+    "being replied to): removed, and the member is warned. The warning counts as a "
+    "prior sanction: for 30 days a later confirmed scam is a 24 h timeout "
+    "rather than a warning, and for a day the member is high-risk. Every "
+    "message the text gate picks costs one extra classifier request, on top "
+    "of any other check on it; it counts against the author's budget of 5 "
+    "checks per 10 minutes and the server's daily cap, shared with the scam "
+    "checks. When another check on the message has no confident yes the rule "
+    "acts on, the decision waits for the DM answer, up to the configured "
+    "deadline, 10 s at most, and a late answer counts as unknown (nothing "
+    "is done). "
+    "A confident yes the rules in enforce mode act on, such as a scam, is "
+    "acted on without waiting, and the DM question is dropped.",
 }
 SIGNAL_TITLES = {
     mp.SIGNAL_SCAM_LINK: "Scam link",

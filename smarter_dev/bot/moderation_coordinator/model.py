@@ -33,11 +33,17 @@ PROMOTIONAL_SPAM = "promotional_spam"
 #: phishing, impersonation) rather than being a newcomer's good-faith, if
 #: unwelcome, self-promotion. A DM request or recruitment alone is not it.
 BAD_FAITH = "bad_faith"
+#: The message is an unsolicited or unwanted request to take things to DMs
+#: with its author ("DM me if interested", "my DMs are open"). A server rule,
+#: not a scam heuristic (#540); Jev answers it, with the message it replies to
+#: and where it was posted in view.
+DM_REQUEST = "dm_request"
 PARTICIPANT_PREFIX = "participant:"
 
 #: Labels only Claude Haiku answers (``bad_faith`` too: a ban rests on the
 #: validated rater, as every other automated ban does). Jev serves the ring's
-#: validated yes/no questions; when any of these is needed, Haiku answers every label instead.
+#: and the promotion's validated yes/no questions and the DM-request one; when
+#: any of these is needed, Haiku answers every label instead.
 HAIKU_LABELS = frozenset({SCAM, ABUSE, BAD_FAITH})
 
 
@@ -224,6 +230,12 @@ class MessageFacts:
     is_edit: bool = False
     author_is_bot: bool = False
     is_webhook: bool = False
+    #: The message this one replies to, as ``name: text`` (a message the
+    #: gateway did not resolve is None), and whether it was posted in a
+    #: thread. Shown to the DM-request question, so it can tell a solicited
+    #: "DM me" from an unprompted one (#540).
+    reply_to: str | None = None
+    in_thread: bool = False
 
     @property
     def images(self) -> tuple[Attachment, ...]:
@@ -312,6 +324,7 @@ NOTICE_EDIT_PING = "edit_ping"
 NOTICE_SCAM_REMOVED = "scam_removed"
 NOTICE_SECURE_ACCOUNT = "secure_account"
 NOTICE_MASS_MENTION = "mass_mention"
+NOTICE_DM_REQUEST = "dm_request"
 #: A copy of a post already judged: the post's own decision tells the member
 #: (one DM per incident), so the copy sends nothing.
 NOTICE_COPY = "copy"

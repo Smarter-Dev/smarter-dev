@@ -74,6 +74,9 @@ class GuildPolicy:
     bump_channel_ids: frozenset[str] = frozenset()
     #: A member's ``@everyone``/``@here`` is removed; only while acting.
     mass_mention: bool = False
+    #: A member's message asking others to DM the author is removed and the
+    #: member warned; the classifier decides. Only while acting.
+    dm_request: bool = False
     staff_exempt_role_ids: tuple[str, ...] = ()
     #: Who moderates the guild. The coordinator acts only as ``coordinator``,
     #: and only while the generation it decided under is still current.
@@ -92,6 +95,7 @@ class GuildPolicy:
     attachment_channel_ids: frozenset[str] = frozenset()
     ring_channel_ids: frozenset[str] = frozenset()
     mass_mention_channel_ids: frozenset[str] = frozenset()
+    dm_request_channel_ids: frozenset[str] = frozenset()
     loaded_at: float = field(default=0.0, compare=False)
 
     @property
@@ -134,6 +138,7 @@ class GuildPolicy:
             "edit_ping": self.edit_ping,
             "bump_channel": bool(self.bump_channel_ids),
             "mass_mention": self.mass_mention,
+            "dm_request": self.dm_request,
         }
 
 
@@ -255,6 +260,7 @@ def from_document(
         if own.BUMP_CHANNEL in running
         else frozenset(),
         mass_mention=own.MASS_MENTION in running,
+        dm_request=own.DM_REQUEST in running,
         staff_exempt_role_ids=protected,
         owner=ownership.owner,
         generation=ownership.generation,
@@ -266,6 +272,7 @@ def from_document(
         attachment_channel_ids=channels(own.ATTACHMENT_FILTER),
         ring_channel_ids=channels(own.SPAM_RING),
         mass_mention_channel_ids=channels(own.MASS_MENTION),
+        dm_request_channel_ids=channels(own.DM_REQUEST),
         loaded_at=time.time() if loaded_at is None else loaded_at,
     )
 
