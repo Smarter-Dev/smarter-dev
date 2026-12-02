@@ -62,6 +62,7 @@ from smarter_dev.bot.moderation_coordinator.model import Provisional
 from smarter_dev.bot.moderation_coordinator.model import RecentPost
 from smarter_dev.bot.moderation_coordinator.model import RuleHit
 from smarter_dev.bot.moderation_coordinator.model import Verdicts
+from smarter_dev.bot.moderation_coordinator.model import participant_label
 from smarter_dev.bot.moderation_coordinator.policy import GuildPolicy
 from smarter_dev.bot.moderation_coordinator.policy import in_scope
 from smarter_dev.bot.moderation_coordinator.state import RecentPosts
@@ -201,9 +202,10 @@ def facts_hash(facts: MessageFacts) -> str:
 
 
 #: The rule that acts on a confident yes to each label, on the author's own
-#: message. A ``participant:*`` answer is about another member (and only
-#: counts when the ring ad itself is a yes), and a bad-faith one only shapes
-#: a promotional-spam sanction: neither acts alone.
+#: message. A ``participant:*`` answer about another member (and it only
+#: counts when the ring ad itself is a yes) and a bad-faith one (it only
+#: shapes a promotional-spam sanction) do not act alone. The author's own
+#: ``participant:*`` answer does: see :func:`_acts_on_author`.
 _ACTS_UNDER = {
     SCAM: mp.SCAM_GATE,
     ABUSE: mp.SCAM_GATE,
@@ -212,11 +214,28 @@ _ACTS_UNDER = {
 }
 
 
-def _acts_on_author(result: ClassifierResult, policy: GuildPolicy) -> bool:
+def _acts_on_author(
+    result: ClassifierResult, policy: GuildPolicy, author_id: str
+) -> bool:
     """Whether the request's confident yes leads to an enforced action on
-    this author's message: a yes whose rule the policy enforces."""
+    this author's message: a yes whose rule the policy enforces.
+
+    The author's own ``participant:<author_id>`` yes (the ring follow-up asks
+    it) times this author out and deletes this message under the ring rule, so
+    it counts as acting under ``spam_ring``; the same answer about another id
+    does not.
+
+    Known gap: when ``sanctions.allowed`` later strips the sanction of a
+    cancelling yes (a ban that is not allowed, say), the post is still deleted
+    but the member gets no DM-request warning, because the DM question was
+    already dropped.
+    """
+    own = participant_label(author_id)
     return any(
-        verdict.yes and policy.enforces(_ACTS_UNDER.get(label, ""))
+        verdict.yes
+        and policy.enforces(
+            mp.SPAM_RING if label == own else _ACTS_UNDER.get(label, "")
+        )
         for label, verdict in result.verdicts.items()
     )
 
@@ -243,8 +262,8 @@ class Coordinator:
         request is awaited: with no confident yes the first request's verdict
         waits for the DM answer, up to the same deadline as any request (a
         slow DM answer delays it that long, and a late one is unknown); a yes
-        under a rule in evaluate, or about another member (``participant:*``),
-        acts on nothing here, so the DM answer is still recorded and acted on.
+        under a rule in evaluate, or about another member (``participant:<other
+        id>``), acts on nothing here, so the DM answer is still recorded and acted on.
         Whatever goes wrong with the DM request leaves no DM verdict (unknown,
         nothing done).
         """
@@ -255,7 +274,7 @@ class Coordinator:
         except BaseException:
             second.cancel()
             raise
-        if _acts_on_author(result, policy):
+        if _acts_on_author(result, policy, request.author_id):
             second.cancel()
             return result, None
         try:
@@ -685,7 +704,7 @@ class Coordinator:
 
         # A message that asks readers to DM its author (#540): shown to the
         # model when its text could say so; the model makes the call. It is
-        # asked in the same request as any other label.
+        # asked in a request of its own.
         dm_review = None
         if (
             policy.dm_request

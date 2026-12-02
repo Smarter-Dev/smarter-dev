@@ -43,6 +43,7 @@ from smarter_dev.bot.moderation_coordinator.model import LabelVerdict
 from smarter_dev.bot.moderation_coordinator.model import participant_label
 from smarter_dev.bot.moderation_coordinator.ownership import RULES
 from smarter_dev.bot.moderation_coordinator.replay import ModelCalls
+from smarter_dev.bot.moderation_coordinator.replay import replay
 from smarter_dev.bot.moderation_coordinator.replay import scripted_jev
 from smarter_dev.shared import moderation_policy as mp
 from smarter_dev.shared.usage_meter import UsageMeter
@@ -56,10 +57,12 @@ from tests.bot.moderation_coordinator.promo_test import DANNIE
 from tests.bot.moderation_coordinator.promo_test import PROMO
 from tests.bot.moderation_coordinator.promo_test import _case
 from tests.bot.moderation_coordinator.promo_test import _two_channels
+from tests.bot.moderation_coordinator.replay_cases import DAVE
 from tests.bot.moderation_coordinator.replay_cases import NOW
 from tests.bot.moderation_coordinator.replay_cases import Member
 from tests.bot.moderation_coordinator.replay_cases import policy
 from tests.bot.moderation_coordinator.replay_cases import say
+from tests.bot.moderation_coordinator.replay_cases import staged_ring
 
 NEWCOMER = Member("jammer", 540, NOW - timedelta(days=2), NOW - timedelta(days=1))
 JAM_POST = "new here, looking for teammates for the jam, DM me"
@@ -229,21 +232,107 @@ async def test_a_promo_yes_in_evaluate_leaves_the_dm_check_to_delete_and_warn():
 
 async def test_only_a_yes_that_acts_on_this_authors_message_cancels_the_dm_check():
     """Only a yes that acts on this author's own message cancels. A
-    ``participant:*`` answer is about someone else."""
+    ``participant:<id>`` answer about another member does not; the author's
+    own does (the ring follow-up asks it)."""
     other = participant_label("999")
-    for label, cancels in ((other, False), (SCAM, True), (EVENT_PROMOTION, True)):
+    own = participant_label("540")
+    for label, cancels in (
+        (other, False),
+        (own, True),
+        (SCAM, True),
+        (EVENT_PROMOTION, True),
+    ):
         verdicts = {label: LabelVerdict(label, ANSWERED, True, 0.95)}
         assert (
-            _acts_on_author(ClassifierResult(verdicts=verdicts), _enforcing())
+            _acts_on_author(ClassifierResult(verdicts=verdicts), _enforcing(), "540")
             is cancels
         )
     # And nothing that is in evaluate cancels, nor an unsure or unknown yes.
     evaluating = replace(_enforcing(), enforced=frozenset())
     for label in (SCAM, ABUSE, PROMOTIONAL_SPAM, EVENT_PROMOTION):
         yes = {label: LabelVerdict(label, ANSWERED, True, 0.95)}
-        assert not _acts_on_author(ClassifierResult(verdicts=yes), evaluating)
+        assert not _acts_on_author(ClassifierResult(verdicts=yes), evaluating, "540")
         unsure = {label: LabelVerdict(label, LOW_CONFIDENCE, True, 0.4)}
-        assert not _acts_on_author(ClassifierResult(verdicts=unsure), _enforcing())
+        assert not _acts_on_author(
+            ClassifierResult(verdicts=unsure), _enforcing(), "540"
+        )
+
+
+def _slow_dm_only(answers, calls, by_text):
+    """Jev that answers at once, except the DM question: that takes 30 s."""
+    model = scripted_jev(answers, calls, by_text)
+    answer = model.function
+
+    async def respond(messages, info):
+        if "dm_request" in info.output_tools[0].parameters_json_schema["properties"]:
+            await asyncio.sleep(30)
+        return answer(messages, info)
+
+    model.function = respond
+    return model
+
+
+def _ring_followup_case(late_answers):
+    """The staged ring, with the late follow-up also asking readers to DM."""
+    case, m = staged_ring()
+    late = replace(m["late"], content="signed up too, thanks! DM me for details")
+    answers_by_text = {
+        "HackNova": {
+            **case.answers_by_text["HackNova"],
+            participant_label(DAVE.id): late_answers,
+        }
+    }
+    messages = [late if x is m["late"] else x for x in case.messages]
+    return (
+        replace(
+            case,
+            messages=messages,
+            policy=acting(policy(dm_request=True)),
+            answers={**case.answers, DM_REQUEST: (True, 0.95)},
+            answers_by_text=answers_by_text,
+            jev=_slow_dm_only,
+            deadline=60.0,
+        ),
+        late,
+    )
+
+
+async def test_a_ring_followup_yes_on_the_authors_own_id_never_waits_for_dm():
+    """The ring follow-up asks ``participant:<author>``: a yes times this
+    author out and deletes this message, so the 30 s DM request is dropped
+    without waiting. A yes on another member's id acts on nothing here, so
+    the DM answer is still awaited (the wait times out)."""
+    case, late = _ring_followup_case((True, 0.9))
+    result = await asyncio.wait_for(replay(case), 10)
+    evaluation = result.by_message(late.message_id)
+    assert evaluation.decision.targets[DAVE.id].sanction.kind == gw.TIMEOUT
+    assert rules.DM_REQUEST not in evaluation.decision.targets[DAVE.id].rules
+
+    coordinator = Coordinator.__new__(Coordinator)
+    other = type("Request", (), {"author_id": "540"})()
+    policy_ = _enforcing()
+
+    class Classifier:
+        def __init__(self, label):
+            self.label = label
+
+        async def classify(self, request):
+            if request is not dm:
+                return ClassifierResult(
+                    verdicts={
+                        self.label: LabelVerdict(self.label, ANSWERED, True, 0.95)
+                    }
+                )
+            await asyncio.sleep(30)
+
+    dm = object()
+    coordinator.classifier = Classifier(participant_label("999"))
+    try:
+        await asyncio.wait_for(coordinator._classify_with_dm(other, dm, policy_), 0.3)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("another member's yes must not cancel the DM request")
 
 
 async def test_a_ring_no_awaits_and_acts_on_the_dm_question():
