@@ -9,18 +9,22 @@ real rules; the negative controls are the pairs that must stay two posts.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from smarter_dev.bot.moderation_coordinator import rules
 from smarter_dev.bot.moderation_coordinator import similarity as sim
+from smarter_dev.bot.moderation_coordinator.model import ABUSE
 from smarter_dev.bot.moderation_coordinator.model import DM_REQUEST
 from smarter_dev.bot.moderation_coordinator.model import PROMOTIONAL_SPAM
+from smarter_dev.bot.moderation_coordinator.model import SCAM
 from smarter_dev.bot.moderation_coordinator.model import RecentPost
 from smarter_dev.bot.moderation_coordinator.state import RecentPosts
 from tests.bot.moderation_coordinator import act_test
 from tests.bot.moderation_coordinator.act_test import FIRST
+from tests.bot.moderation_coordinator.act_test import REPORTS
 from tests.bot.moderation_coordinator.act_test import _actions
 from tests.bot.moderation_coordinator.act_test import _incident_ids
 from tests.bot.moderation_coordinator.act_test import harness
@@ -28,6 +32,7 @@ from tests.bot.moderation_coordinator.dm_request_jev_test import NEWCOMER
 from tests.bot.moderation_coordinator.dm_request_jev_test import _case_for
 from tests.bot.moderation_coordinator.promo_test import DANNIE
 from tests.bot.moderation_coordinator.promo_test import PROMO
+from tests.bot.moderation_coordinator.promo_test import QUESTION
 from tests.bot.moderation_coordinator.promo_test import _case
 from tests.bot.moderation_coordinator.replay_cases import GENERAL
 from tests.bot.moderation_coordinator.replay_cases import NOW
@@ -217,7 +222,7 @@ async def test_the_belgium_pair_is_two_incidents_when_the_copies_are_not_grouped
     """The control for the grouping itself: with it switched off the same pair
     is the old outcome (two incidents), so the test above is the grouping's
     doing and not the gateway's exact fingerprint."""
-    monkeypatch.setattr(act_test.act_module, "_group_ids", lambda *_: ())
+    monkeypatch.setattr(act_test.act_module, "_copy_aliases", lambda *_: ())
     posts = [
         say(NEWCOMER, PITCH, NOW),
         say(NEWCOMER, PITCH + "+", NOW + timedelta(seconds=6), channel=OTHER),
@@ -259,6 +264,129 @@ async def test_two_different_dm_requests_stay_two_incidents():
     await h.judge(*posts)
 
     assert len(await _incident_ids()) == 2
+
+
+# -- a copy another rule acted on keeps its own warning -------------------------
+
+
+async def test_a_copy_removed_by_another_rule_still_gets_its_own_warning():
+    """``@everyone`` + the pitch, then the same pitch without the ping: the
+    first is the @everyone rule's, the second the DM rule's. Each removal is
+    told to the member on its own; the second is not folded into the first's
+    incident, where the one-warning-per-incident rule would swallow it."""
+    posts = [
+        say(NEWCOMER, "@everyone " + PITCH, NOW),
+        say(NEWCOMER, PITCH, NOW + timedelta(seconds=30), channel=OTHER),
+    ]
+    case = replace(
+        _case_for(
+            posts,
+            {
+                PROMOTIONAL_SPAM: (False, 0.9),
+                DM_REQUEST: (True, 0.95),
+                SCAM: (False, 0.9),
+                ABUSE: (False, 0.9),
+            },
+            ring=None,
+        ),
+        # The @everyone post is the ping's; the DM question is no on it.
+        answers_by_text={"@everyone": {DM_REQUEST: (False, 0.9)}},
+    )
+    h = harness(case)
+
+    await h.judge(*posts)
+
+    assert {p.message_id for p in posts} <= h.deleted()
+    warns = sorted(r for kind, r in await _actions() if kind == "warn")
+    assert warns == sorted([rules.MASS_MENTION_WARNING, rules.DM_REQUEST_WARNING])
+    assert len(h.messenger.dms) == 2
+    assert len(await _incident_ids()) == 2
+
+
+# -- a near copy rated "not spam" says nothing --------------------------------
+
+
+async def test_a_near_copy_rated_not_spam_opens_no_incident_and_says_no_warned():
+    posts = [
+        say(DANNIE, QUESTION, NOW),
+        say(
+            DANNIE,
+            QUESTION.replace("skip", "skips"),
+            NOW + timedelta(seconds=20),
+            channel=OTHER,
+        ),
+    ]
+    h = harness(_case(DANNIE, posts, FIRST, {PROMOTIONAL_SPAM: (False, 0.9)}))
+
+    await h.judge(*posts)
+
+    assert len(h.calls.jev) == 1  # still rated: a near copy may be the ad
+    assert h.deleted() & {p.message_id for p in posts} == set()
+    assert await _incident_ids() == set()
+    assert h.messenger.dms == []
+
+
+async def test_an_exact_copy_rated_not_spam_still_reports_the_warning():
+    """The control: the same two posts, identical. The spam engine's own
+    duplicate check saw an exact copy and warned, so the note and the
+    incident stay as they were."""
+    posts = [
+        say(DANNIE, QUESTION, NOW),
+        say(DANNIE, QUESTION, NOW + timedelta(seconds=20), channel=OTHER),
+    ]
+    h = harness(_case(DANNIE, posts, FIRST, {PROMOTIONAL_SPAM: (False, 0.9)}))
+
+    await h.judge(*posts)
+
+    assert len(await _incident_ids()) == 1
+    assert "warned, Jev said not spam" in h.port.latest_report_text(REPORTS)
+
+
+async def test_belgium_copy_one_yes_copy_two_no_is_one_incident_not_two():
+    posts = [
+        say(NEWCOMER, PITCH, NOW),
+        say(NEWCOMER, PITCH + "+", NOW + timedelta(seconds=6), channel=OTHER),
+    ]
+    case = replace(
+        _case_for(
+            posts,
+            {
+                PROMOTIONAL_SPAM: (False, 0.9),
+                DM_REQUEST: (True, 0.95),
+                SCAM: (False, 0.9),
+                ABUSE: (False, 0.9),
+            },
+            ring=None,
+        ),
+        answers_by_text={"you!+": {DM_REQUEST: (False, 0.9)}},
+    )
+    h = harness(case)
+
+    await h.judge(*posts)
+
+    assert posts[0].message_id in h.deleted()
+    assert posts[1].message_id not in h.deleted()
+    assert len(await _incident_ids()) == 1
+    assert [user for user, _ in h.messenger.dms] == [NEWCOMER.id]
+
+
+# -- the shared promo answer ---------------------------------------------------
+
+
+async def test_three_near_copies_in_three_channels_are_one_jev_request():
+    """Pins ``promo_group_key``: each later copy reuses the first copy's
+    answer; under its own key the third would ask again."""
+    third = "702178352395589999"
+    posts = [
+        say(DANNIE, PROMO, NOW),
+        say(DANNIE, PROMO + "!", NOW + timedelta(seconds=6), channel=OTHER),
+        say(DANNIE, PROMO + "!!", NOW + timedelta(seconds=12), channel=third),
+    ]
+    h = harness(_case(DANNIE, posts, FIRST, {PROMOTIONAL_SPAM: (False, 0.9)}))
+
+    await h.judge(*posts)
+
+    assert len(h.calls.jev) == 1
 
 
 # -- the @everyone rule ---------------------------------------------------------

@@ -731,14 +731,8 @@ class Executor:
             if any(t.model_justified for t in targets)
             else gw.SOURCE_HANDLER,
             evidence=_evidence(evaluation),
-            related=tuple(
-                dict.fromkeys(
-                    [
-                        *(item.message_id for t in targets for item in t.cleanup),
-                        *_group_ids(evaluation, targets),
-                    ]
-                )
-            ),
+            related=tuple(item.message_id for t in targets for item in t.cleanup),
+            copy_aliases=_copy_aliases(evaluation, targets),
             alias=evaluation.ring_alias or evaluation.burst_alias,
         )
 
@@ -1407,6 +1401,7 @@ class Executor:
         evidence: tuple[Evidence, ...] = (),
         related: tuple[str, ...] = (),
         alias: str | None = None,
+        copy_aliases: tuple[str, ...] = (),
     ) -> Trigger:
         return Trigger(
             guild_id=facts.guild_id,
@@ -1428,7 +1423,7 @@ class Executor:
                 )
                 for item in facts.attachments
             ),
-            aliases=(alias,) if alias else (),
+            aliases=((alias,) if alias else ()) + copy_aliases,
             related_message_ids=tuple(
                 dict.fromkeys(m for m in related if m != facts.message_id)
             ),
@@ -1581,15 +1576,27 @@ def _summary_lead(evaluation: Evaluation) -> str | None:
     return None
 
 
-def _group_ids(evaluation: Evaluation, targets) -> tuple[str, ...]:
-    """The post's near copies, for a rule that removes the post for what it
-    says (the DM request and the ``@everyone`` mention): one incident, so one
-    warning and one DM (#561). The other rules keep their own grouping."""
-    if any(
-        rules.DM_REQUEST in t.rules or rules.MASS_MENTION in t.rules for t in targets
-    ):
-        return evaluation.group_ids
-    return ()
+def _copy_aliases(evaluation: Evaluation, targets) -> tuple[str, ...]:
+    """What a rule that removes a post for what it says (the DM request and
+    the ``@everyone`` mention) shares with the same rule's removal of its near
+    copies: one incident, so one warning and one DM (#561). A key per rule and
+    per post, the post's own and each near copy's, so two posts join when one
+    names the other and only when the same rule acted on both: a copy removed
+    by another rule keeps its own warning."""
+    facts = evaluation.facts
+    acted = sorted(
+        {
+            rule
+            for target in targets
+            for rule in target.rules
+            if rule in (rules.DM_REQUEST, rules.MASS_MENTION)
+        }
+    )
+    return tuple(
+        f"similar:{rule}:{facts.guild_id}:{message_id}"
+        for rule in acted
+        for message_id in (facts.message_id, *evaluation.group_ids)
+    )
 
 
 def _reason(targets) -> str:

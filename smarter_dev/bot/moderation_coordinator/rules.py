@@ -1108,6 +1108,11 @@ class PromoReview:
     evidence: tuple[str, ...]
     timeout_seconds: int = HIGH_SIGNAL_TIMEOUT_SECONDS
     copy: bool = False
+    #: Some copy is the same text (as the spam engine's duplicate check sees
+    #: it), so that check warned the author. A rating that only found near
+    #: copies has no such warning behind it (#561): a "no" then says nothing
+    #: and opens no incident.
+    exact: bool = True
     #: The author's account age, and the age under which a confirmed scam is
     #: banned (the scam ladder's, so one setting governs both paths).
     account_age: timedelta = timedelta.max
@@ -1139,8 +1144,12 @@ class PromoReview:
         evidence = "; ".join(self.evidence)
         who = f"<@{facts.author_id}>"
         if not verdict.yes:
-            # A copy's rating is the post's, which its decision reported.
-            return [], [] if self.copy else [
+            # A copy's rating is the post's, which its decision reported. A
+            # "no" on near copies alone acted on nothing and no warning was
+            # given: there is nothing to tell staff.
+            if self.copy or not self.exact:
+                return [], []
+            return [], [
                 f"{PROMO_LINE} on {who}: warned, {_promo_rating(verdict, rater)}; "
                 f"not timed out. {evidence}."
             ]
@@ -1230,6 +1239,7 @@ def promo_review(
     timeout_seconds: int = HIGH_SIGNAL_TIMEOUT_SECONDS,
     min_length: int = PROMO_MIN_LENGTH,
     ban_account_age: timedelta = BAN_ACCOUNT_AGE,
+    exact: bool = True,
 ) -> PromoReview | None:
     """Whether a newer member's post asks for the promotional-spam rating.
 
@@ -1294,6 +1304,7 @@ def promo_review(
         evidence=evidence,
         timeout_seconds=timeout_seconds,
         copy=known_copy,
+        exact=exact,
         account_age=now - facts.account_created_at,
         ban_account_age=ban_account_age,
     )

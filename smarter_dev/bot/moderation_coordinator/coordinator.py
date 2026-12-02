@@ -669,8 +669,9 @@ class Coordinator:
             and in_scope(policy.scam_gate_channel_ids, facts.channel_id)
             and not facts.is_edit
         ):
+            digest = content_digest(facts.content)
             promo_copies = rules.promo_copies(
-                facts, key, content_digest(facts.content), earlier_posts, text=text
+                facts, key, digest, earlier_posts, text=text
             )
             if (
                 any(post.channel_id != facts.channel_id for post in promo_copies)
@@ -692,6 +693,10 @@ class Coordinator:
                 promo_review = rules.promo_review(
                     facts,
                     key=promo_group,
+                    exact=any(
+                        post.content_hash == key or post.digest == digest
+                        for post in promo_copies
+                    ),
                     copies=promo_copies,
                     history=history,
                     now=now_dt,
