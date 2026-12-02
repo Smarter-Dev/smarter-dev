@@ -893,8 +893,8 @@ class ModerationShadow:
                 async def on_provisional(facts_, provisional, key):
                     await self.executor.contain(facts_, provisional, key, policy=policy)
 
-                async def on_deterministic(facts_, decision, key):
-                    await self._act_early(facts_, policy, decision, key)
+                async def on_deterministic(facts_, decision, key, group_ids):
+                    await self._act_early(facts_, policy, decision, key, group_ids)
 
             evaluation = await self.coordinator.evaluate(
                 facts,
@@ -1016,7 +1016,7 @@ class ModerationShadow:
             ),
         )
 
-    async def _act_early(self, facts, policy, decision, key) -> None:
+    async def _act_early(self, facts, policy, decision, key, group_ids=()) -> None:
         """The deterministic rules' decision, carried out before any
         classifier wait. Never raises: the label checks still follow."""
         early = Evaluation(
@@ -1025,6 +1025,7 @@ class ModerationShadow:
             decision=decision,
             classifier=ClassifierResult(),
             key=key,
+            group_ids=group_ids,
         )
         result = None
         try:

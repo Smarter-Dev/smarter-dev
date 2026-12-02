@@ -731,7 +731,14 @@ class Executor:
             if any(t.model_justified for t in targets)
             else gw.SOURCE_HANDLER,
             evidence=_evidence(evaluation),
-            related=tuple(item.message_id for t in targets for item in t.cleanup),
+            related=tuple(
+                dict.fromkeys(
+                    [
+                        *(item.message_id for t in targets for item in t.cleanup),
+                        *_group_ids(evaluation, targets),
+                    ]
+                )
+            ),
             alias=evaluation.ring_alias or evaluation.burst_alias,
         )
 
@@ -1572,6 +1579,17 @@ def _summary_lead(evaluation: Evaluation) -> str | None:
     ):
         return LEAD_INCOMPLETE
     return None
+
+
+def _group_ids(evaluation: Evaluation, targets) -> tuple[str, ...]:
+    """The post's near copies, for a rule that removes the post for what it
+    says (the DM request and the ``@everyone`` mention): one incident, so one
+    warning and one DM (#561). The other rules keep their own grouping."""
+    if any(
+        rules.DM_REQUEST in t.rules or rules.MASS_MENTION in t.rules for t in targets
+    ):
+        return evaluation.group_ids
+    return ()
 
 
 def _reason(targets) -> str:

@@ -282,6 +282,10 @@ class RecentPost:
     #: The spam engine's duplicate digest (whitespace at the ends and case
     #: folded): a near-same copy for the promotional-spam check (#407).
     digest: str = ""
+    #: The post's :func:`similarity.comparable` text (at most 400 characters),
+    #: so a near copy can be matched by similarity (#561). Empty when the
+    #: post had nothing to compare.
+    text: str = ""
 
 
 # ---------------------------------------------------------------------------

@@ -65,6 +65,7 @@ from smarter_dev.bot.moderation_coordinator.model import Verdicts
 from smarter_dev.bot.moderation_coordinator.model import participant_label
 from smarter_dev.bot.moderation_coordinator.policy import GuildPolicy
 from smarter_dev.bot.moderation_coordinator.policy import in_scope
+from smarter_dev.bot.moderation_coordinator.similarity import comparable
 from smarter_dev.bot.moderation_coordinator.state import RecentPosts
 from smarter_dev.bot.moderation_coordinator.state import RingRegistry
 from smarter_dev.bot.moderation_coordinator.state import ScamBursts
@@ -162,6 +163,10 @@ class Evaluation:
     #: The post's copies the scam gate removes with it (the same content
     #: hash): one description covers them all in the report (#378).
     copy_ids: tuple[str, ...] = ()
+    #: The author's other posts in the window that are the same post by
+    #: similarity (#561): the DM-request and ``@everyone`` rules put them in
+    #: this post's incident, so a cross-post is one warning and one DM.
+    group_ids: tuple[str, ...] = ()
 
     @property
     def to_carry_out(self) -> Decision:
@@ -316,7 +321,9 @@ class Coordinator:
         slot: asyncio.Semaphore | None = None,
         on_provisional: Callable[[MessageFacts, Provisional, str], Awaitable[None]]
         | None = None,
-        on_deterministic: Callable[[MessageFacts, Decision, str], Awaitable[None]]
+        on_deterministic: Callable[
+            [MessageFacts, Decision, str, tuple[str, ...]], Awaitable[None]
+        ]
         | None = None,
         judge_labels: bool = True,
     ) -> Evaluation:
@@ -472,6 +479,32 @@ class Coordinator:
             )
 
         key = facts_hash(facts)
+        # The author's recent posts, read before this one is recorded, and
+        # before any rule acts: a rule that removes a post takes its near
+        # copies into the same incident (#561).
+        earlier_posts = self.recent.read(facts.guild_id, facts.author_id, now)
+        text = comparable(facts.content)
+        group_ids = tuple(
+            post.message_id
+            for post in (
+                rules.near_copies(facts, text, earlier_posts)
+                if not facts.is_edit
+                else ()
+            )
+        )
+        if not facts.is_edit:
+            self.recent.record(
+                facts.guild_id,
+                facts.author_id,
+                RecentPost(
+                    facts.channel_id,
+                    facts.message_id,
+                    now,
+                    key,
+                    digest=content_digest(facts.content),
+                    text=text,
+                ),
+            )
         early_hits = 0
         preloaded = None
         summary_claim = None
@@ -510,20 +543,7 @@ class Coordinator:
                     self.summaries.keep_images(
                         facts.guild_id, facts.author_id, key, preloaded
                     )
-            await on_deterministic(facts, early, key)
-        earlier_posts = self.recent.read(facts.guild_id, facts.author_id, now)
-        if not facts.is_edit:
-            self.recent.record(
-                facts.guild_id,
-                facts.author_id,
-                RecentPost(
-                    facts.channel_id,
-                    facts.message_id,
-                    now,
-                    key,
-                    digest=content_digest(facts.content),
-                ),
-            )
+            await on_deterministic(facts, early, key, group_ids)
         if not judge_labels:
             # Past the queue: the deterministic rules only, and no slot taken
             # (a raid must not fill the backlog waiting for one).
@@ -650,7 +670,7 @@ class Coordinator:
             and not facts.is_edit
         ):
             promo_copies = rules.promo_copies(
-                facts, key, content_digest(facts.content), earlier_posts
+                facts, key, content_digest(facts.content), earlier_posts, text=text
             )
             if (
                 any(post.channel_id != facts.channel_id for post in promo_copies)
@@ -666,9 +686,12 @@ class Coordinator:
                         ),
                     )
                 ladder = rules.ScamLadder.from_policy(policy.document)
+                # A near copy shares its first copy's answer and claim.
+                promo_group = rules.promo_group_key(key, promo_copies)
+                promo_key = rules.promo_claim(promo_group)
                 promo_review = rules.promo_review(
                     facts,
-                    key=key,
+                    key=promo_group,
                     copies=promo_copies,
                     history=history,
                     now=now_dt,
@@ -1191,6 +1214,7 @@ class Coordinator:
                 facts.guild_id, facts.author_id, burst=burst_anchor, now=now
             ),
             remaining=remaining,
+            group_ids=group_ids,
             copy_ids=tuple(
                 dict.fromkeys(
                     post.message_id

@@ -71,6 +71,7 @@ from smarter_dev.bot.moderation_coordinator.ownership import SCAM_GATE
 from smarter_dev.bot.moderation_coordinator.ownership import SPAM_ENGINE
 from smarter_dev.bot.moderation_coordinator.ownership import SPAM_RING
 from smarter_dev.bot.moderation_coordinator.policy import AttachmentPolicy
+from smarter_dev.bot.moderation_coordinator.similarity import similar
 from smarter_dev.bot.spam_engine import SPAM_ACTION_MUTE
 from smarter_dev.bot.spam_engine import SPAM_ACTION_NONE
 from smarter_dev.bot.spam_engine import SPAM_ACTION_WARN
@@ -1029,14 +1030,48 @@ def promo_copies(
     digest: str,
     recent: Sequence[RecentPost],
     window: float = PROMO_WINDOW_SECONDS,
+    text: str = "",
 ) -> list[RecentPost]:
     """The author's other posts of the same (or near-same: case and the
-    ends' whitespace folded) text within ``window`` of this one."""
+    ends' whitespace folded) text within ``window`` of this one, and, given
+    this post's :func:`similarity.comparable` ``text``, the ones it is
+    similar to (#561: ``you!`` and ``you!+`` are one pitch)."""
     return [
         post
         for post in recent
         if post.message_id != facts.message_id
-        and (post.content_hash == key or (digest and post.digest == digest))
+        and (
+            post.content_hash == key
+            or (digest and post.digest == digest)
+            or (text and post.text and similar(text, post.text))
+        )
+        and abs(post.posted_at - facts.posted_at) <= window
+    ]
+
+
+def promo_group_key(key: str, copies: Sequence[RecentPost]) -> str:
+    """The content hash a post and its copies share a verdict and a timeout
+    claim under: that of the first copy the coordinator saw, so a near copy
+    asks nothing of its own (#561). A post with no copy is its own."""
+    return copies[0].content_hash if copies else key
+
+
+def near_copies(
+    facts: MessageFacts,
+    text: str,
+    recent: Sequence[RecentPost],
+    window: float = PROMO_WINDOW_SECONDS,
+) -> list[RecentPost]:
+    """The author's other posts, within ``window``, that are the same post as
+    this one by similarity (#561): the copies a rule's action takes with it
+    into one incident."""
+    return [
+        post
+        for post in recent
+        if post.message_id != facts.message_id
+        and text
+        and post.text
+        and similar(text, post.text)
         and abs(post.posted_at - facts.posted_at) <= window
     ]
 
