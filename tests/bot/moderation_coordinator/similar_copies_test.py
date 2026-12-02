@@ -303,6 +303,36 @@ async def test_a_copy_removed_by_another_rule_still_gets_its_own_warning():
     assert len(await _incident_ids()) == 2
 
 
+async def test_a_ping_removed_repost_keeps_its_warning_when_the_ping_post_was_also_a_dm_request():
+    """The likely case of the one above: Jev also says yes to the DM question on
+    the ``@everyone`` pitch, so that post is removed by both rules and its
+    incident gives the ``@everyone`` warning. The repost without the ping is
+    the DM rule's removal alone and has its own warning and DM."""
+    posts = [
+        say(NEWCOMER, "@everyone " + PITCH, NOW),
+        say(NEWCOMER, PITCH, NOW + timedelta(seconds=30), channel=OTHER),
+    ]
+    case = _case_for(
+        posts,
+        {
+            PROMOTIONAL_SPAM: (False, 0.9),
+            DM_REQUEST: (True, 0.95),
+            SCAM: (False, 0.9),
+            ABUSE: (False, 0.9),
+        },
+        ring=None,
+    )
+    h = harness(case)
+
+    await h.judge(*posts)
+
+    assert {p.message_id for p in posts} <= h.deleted()
+    warns = sorted(r for kind, r in await _actions() if kind == "warn")
+    assert warns == sorted([rules.MASS_MENTION_WARNING, rules.DM_REQUEST_WARNING])
+    assert len(h.messenger.dms) == 2
+    assert len(await _incident_ids()) == 2
+
+
 # -- a near copy rated "not spam" says nothing --------------------------------
 
 

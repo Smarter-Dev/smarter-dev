@@ -79,6 +79,7 @@ from smarter_dev.bot.moderation_coordinator.model import TargetDecision
 from smarter_dev.bot.moderation_coordinator.ownership import Ownership
 from smarter_dev.bot.moderation_coordinator.ownership import load_ownership
 from smarter_dev.bot.moderation_coordinator.policy import GuildPolicy
+from smarter_dev.bot.moderation_coordinator.policy import in_scope
 from smarter_dev.bot.moderation_coordinator.policy import load_policy
 from smarter_dev.bot.moderation_coordinator.summary import Deletion
 from smarter_dev.bot.moderation_coordinator.summary import DeletionSummaries
@@ -732,7 +733,7 @@ class Executor:
             else gw.SOURCE_HANDLER,
             evidence=_evidence(evaluation),
             related=tuple(item.message_id for t in targets for item in t.cleanup),
-            copy_aliases=_copy_aliases(evaluation, targets),
+            copy_aliases=_copy_aliases(evaluation, targets, policy),
             alias=evaluation.ring_alias or evaluation.burst_alias,
         )
 
@@ -1576,20 +1577,34 @@ def _summary_lead(evaluation: Evaluation) -> str | None:
     return None
 
 
-def _copy_aliases(evaluation: Evaluation, targets) -> tuple[str, ...]:
+def _copy_aliases(
+    evaluation: Evaluation, targets, policy: GuildPolicy
+) -> tuple[str, ...]:
     """What a rule that removes a post for what it says (the DM request and
     the ``@everyone`` mention) shares with the same rule's removal of its near
     copies: one incident, so one warning and one DM (#561). A key per rule and
     per post, the post's own and each near copy's, so two posts join when one
     names the other and only when the same rule acted on both: a copy removed
-    by another rule keeps its own warning."""
+    by another rule keeps its own warning.
+
+    A post that pings everyone is warned for the ping (the warning the
+    incident gives, whether or not the DM question was also yes), so it is
+    never the DM rule's copy: the repost without the ping is owed its own
+    DM-request warning."""
     facts = evaluation.facts
+    ping_warned = (
+        policy.mass_mention
+        and in_scope(policy.mass_mention_channel_ids, facts.channel_id)
+        and policy.document.rules.mass_mention.warn
+        and rules.pings_everyone(facts.content)
+    )
     acted = sorted(
         {
             rule
             for target in targets
             for rule in target.rules
             if rule in (rules.DM_REQUEST, rules.MASS_MENTION)
+            and not (ping_warned and rule == rules.DM_REQUEST)
         }
     )
     return tuple(
