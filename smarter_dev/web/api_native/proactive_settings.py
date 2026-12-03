@@ -159,7 +159,9 @@ def _wake_details(data: ProactiveWakeUsageWrite) -> dict:
     Spend is the ledger's job and the wake object is an extra: one that does
     not validate (a stray character in an id, a key from a newer worker with a
     bad value) is dropped whole, and the rows are written without it. Only
-    the names of the offending fields are logged, never their values.
+    the offending top-level fields are logged, never their values and never a
+    deeper path: below the top level a path element can be a dict key the
+    worker took from the model.
     """
     if not data.wake:
         return {}
@@ -175,7 +177,7 @@ def _wake_details(data: ProactiveWakeUsageWrite) -> dict:
         logger.warning(
             "proactive usage report wake=%s dropped invalid details: %s",
             data.wake_id,
-            sorted({".".join(str(p) for p in e["loc"]) for e in error.errors()}),
+            sorted({str(e["loc"][0]) for e in error.errors() if e["loc"]}),
         )
         return {}
 

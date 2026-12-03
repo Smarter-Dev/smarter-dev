@@ -650,6 +650,33 @@ async def test_a_wake_object_that_does_not_validate_is_dropped_but_spend_is_kept
     assert row.details["responses"] == 1
 
 
+async def test_unknown_tool_is_a_name_the_ledger_keeps(usage_endpoint, db_session):
+    # What the worker reports for a tool name the agent does not have.
+    wake = {**AGENT_WAKE, "tool_calls": {"read_messages": 1, "unknown_tool": 2}}
+
+    assert _post(usage_endpoint, ONE_ENTRY, wake=wake).status_code == 200
+
+    [row] = await _rows(db_session)
+    assert row.details["tool_calls"] == {"read_messages": 1, "unknown_tool": 2}
+    assert row.details["triggers"] == ["mention", "reply", "watcher"]
+
+
+async def test_a_dropped_wake_object_logs_no_dict_key(
+    usage_endpoint, db_session, caplog
+):
+    # A key the model chose, in a place the schema rejects.
+    bad = {**AGENT_WAKE, "tool_calls": {"hello secret user": -1}}
+
+    with caplog.at_level("WARNING", logger=proactive_settings_module.logger.name):
+        assert _post(usage_endpoint, ONE_ENTRY, wake=bad).status_code == 200
+
+    [warning] = [r for r in caplog.records if "dropped invalid details" in r.message]
+    assert "tool_calls" in warning.getMessage()
+    assert "hello" not in caplog.text and "secret" not in caplog.text
+    [row] = await _rows(db_session)
+    assert "triggers" not in row.details
+
+
 async def test_text_never_reaches_the_ledger_through_the_wake_object(
     usage_endpoint, db_session
 ):
