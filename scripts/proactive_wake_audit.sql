@@ -29,6 +29,14 @@
 -- watcher row joins to it through notification_ids, which also finds a wake
 -- whose watcher notification was not the first of its batch.
 --
+-- Per evaluation or per wake: one wake can answer several evaluations (Jev
+-- judged twice, both said wake, and the notifications were batched into one
+-- agent wake), so the columns are not all the same unit.
+--   per evaluation (watcher rows): jev_evaluations, said_wake, abstained,
+--                    wake_with_no_agent_row, wake_evaluations_with_agent_row
+--   per wake (agent wakes, each counted once): agent_wakes, wakes_still_failed,
+--                    wakes_without_outcome, wakes_completed, wakes_that_posted,
+--                    wakes_that_posted_nothing and every silent_that_* column
 -- `jev_evaluations` counts watcher rows: exact while Jev is the only model the
 -- watcher reports, one per model otherwise.
 
@@ -39,11 +47,12 @@ BEGIN READ ONLY;
 \endif
 SELECT set_config('search_path', :'schema', false);
 
--- 1. The counts. Each line is a subset of the one above it:
---    jev_evaluations >= said_wake
---    said_wake = wake_with_no_agent_row + wakes_still_failed + wakes_completed
---    wakes_completed = wakes_that_posted + wakes_that_posted_nothing
---    wakes_that_posted_nothing = silent_that_did_something + silent_that_did_nothing
+-- 1. The counts.
+--    per evaluation: jev_evaluations >= said_wake
+--                    said_wake = wake_evaluations_with_agent_row + wake_with_no_agent_row
+--    per wake:       agent_wakes = wakes_still_failed + wakes_without_outcome + wakes_completed
+--                    wakes_completed = wakes_that_posted + wakes_that_posted_nothing
+--                    wakes_that_posted_nothing = silent_that_did_something + silent_that_did_nothing
 WITH jev AS (
   SELECT details->>'wake_id' AS wake_id,
          (details->'decision'->>'wake')::boolean AS said_wake,
@@ -69,18 +78,23 @@ agent AS (
      -- Not bounded by the range: a wake judged on the last day of the range
      -- may be answered after it.
    ORDER BY details->>'wake_id',
-            (details->>'outcome' = 'completed') DESC,
+            COALESCE(details->>'outcome' = 'completed', false) DESC,
             metered_at DESC,
             operation_key DESC
 ),
 joined AS (
-  SELECT j.wake_id, j.said_wake, j.abstained,
-         a.wake_id AS agent_wake, a.outcome, a.responses,
-         a.reactions, a.memory_edits, a.tool_calls
+  -- One row per evaluation that said wake, with its agent wake if any.
+  SELECT j.wake_id, j.said_wake, j.abstained, a.wake_id AS agent_wake
     FROM jev j
     LEFT JOIN agent a ON j.said_wake AND a.notification_ids @> to_jsonb(j.wake_id)
 ),
-completed AS (SELECT * FROM joined WHERE outcome = 'completed'),
+wakes AS (
+  -- One row per agent wake that some evaluation woke, however many did.
+  SELECT a.*
+    FROM agent a
+   WHERE a.wake_id IN (SELECT agent_wake FROM joined)
+),
+completed AS (SELECT * FROM wakes WHERE outcome = 'completed'),
 silent AS (SELECT * FROM completed WHERE responses = 0)
 SELECT
   (SELECT count(*) FROM jev)                                       AS jev_evaluations,
@@ -88,7 +102,12 @@ SELECT
   (SELECT count(*) FROM jev WHERE abstained)                       AS abstained,
   (SELECT count(*) FROM joined WHERE said_wake AND agent_wake IS NULL)
                                                                    AS wake_with_no_agent_row,
-  (SELECT count(*) FROM joined WHERE outcome = 'failed')           AS wakes_still_failed,
+  (SELECT count(*) FROM joined WHERE agent_wake IS NOT NULL)       AS wake_evaluations_with_agent_row,
+  (SELECT count(*) FROM wakes)                                     AS agent_wakes,
+  (SELECT count(*) FROM wakes WHERE outcome = 'failed')            AS wakes_still_failed,
+  (SELECT count(*) FROM wakes WHERE outcome IS DISTINCT FROM 'completed'
+                                AND outcome IS DISTINCT FROM 'failed')
+                                                                   AS wakes_without_outcome,
   (SELECT count(*) FROM completed)                                 AS wakes_completed,
   (SELECT count(*) FROM completed WHERE responses > 0)             AS wakes_that_posted,
   (SELECT count(*) FROM silent)                                    AS wakes_that_posted_nothing,
@@ -121,15 +140,16 @@ agent AS (
    WHERE operation_type = 'proactive-agent'
      AND details->>'wake_id' IS NOT NULL
    ORDER BY details->>'wake_id',
-            (details->>'outcome' = 'completed') DESC,
+            COALESCE(details->>'outcome' = 'completed', false) DESC,
             metered_at DESC,
             operation_key DESC
 )
 SELECT t.key AS tool, count(*) AS silent_wakes, sum(t.value::int) AS calls
-  FROM jev j
-  JOIN agent a ON a.notification_ids @> to_jsonb(j.wake_id)
+  FROM agent a
  CROSS JOIN LATERAL jsonb_each_text(a.tool_calls) AS t
  WHERE a.outcome = 'completed' AND a.responses = 0
+   -- Each agent wake once, however many evaluations woke it.
+   AND EXISTS (SELECT 1 FROM jev j WHERE a.notification_ids @> to_jsonb(j.wake_id))
  GROUP BY t.key
  ORDER BY calls DESC, tool;
 
