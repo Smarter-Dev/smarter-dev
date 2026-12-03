@@ -19,18 +19,19 @@ The fold pays when saving > cost. Warm, that is
     H > (write + output * (N + T) / N) / (write - read) * N
         + (read * S + write * P) / (write - read)
 
-which is a threshold on H alone: 3,308 tokens warm and 6,041 cold, with the
-sizes below. Only the history's size is looked at: the
-saving of later wakes reading a shorter prefix, and of a size compaction that
-does not come, are left out, so the rule errs towards keeping history.
+which is a threshold on H alone: 14,334 tokens warm and 27,541 cold, with the
+sizes below. Only the history's size is looked at: the saving of later wakes
+reading a shorter prefix, and of a size compaction that does not come, are left
+out, so the rule errs towards keeping history. At today's sizes (6-10k real H)
+the idle fold therefore rarely fires; the 24-hour age cap still folds it.
 
 A skipped fold leaves the history verbatim; the 24-hour age cap
 (``compact_idle_histories``) still folds it, whatever it costs. The
 proactive-agent worker carries a copy of this module
 (``proactive_agent/fold_cost.py``). The warm half is the same in both, and a
 test in each repo pins the same warm sizes to the same answer. The cold half
-differs on purpose, and each repo's test pins its own number (here 6,041; the
-worker's is 13,419):
+differs on purpose, and each repo's test pins its own number (here 27,541; the
+worker's is 34,919):
 
 - The worker's fold is the wake's own request (same tools, same instructions)
   plus the compaction prompt. When the cache is gone it is sent with no cache
@@ -53,9 +54,17 @@ CACHE_READ_PRICE = 0.20
 CACHE_WRITE_PRICE = 8.0
 
 # Measured on real runs of the wake-shaped fold (task #532, Opus 5.5):
-# tokens in the tools and instructions ahead of the history, the compaction
-# prompt (the 780-850 tokens the fold newly writes), and what the fold outputs:
-# 480-766 tokens, of which the note is 350-450 and the rest thinking.
+# tokens in the tools and instructions ahead of the history, and the compaction
+# prompt (the 780-850 tokens the fold newly writes).
+# What the fold outputs is from production, not from test histories: the first
+# 8 production folds (Dec 2-3 2026, the live guild) output 3,562-4,274 tokens
+# (the earlier 480-766 came from synthetic 54-message histories and was 5-6
+# times too low), and the one note measured was 8,793 characters, about 2,200
+# tokens. The rule has to hold for the expensive fold, not the mean one, so the
+# output term is the highest seen, rounded up to 4,300 (N + T), and the saving
+# uses the measured note, N = 2,200: THINKING_TOKENS is what is left of the
+# output, not a separate measurement. The worker's copy carries the same
+# numbers; re-measure from its ``outcome=`` log line.
 # PREFIX_TOKENS: live wakes before #526 read 7,065 tokens from the cache ahead
 # of the history. #526 (the member-stance section and its tools) grew that
 # prefix by 1,133 tokens, measured in one pod as the same cold request, no
@@ -63,8 +72,8 @@ CACHE_WRITE_PRICE = 8.0
 # 7,065 + 1,133 = 8,198. Re-measure when the system prompt or the tools change.
 PREFIX_TOKENS = 8_198
 PROMPT_TOKENS = 820
-NOTE_TOKENS = 450
-THINKING_TOKENS = 250
+NOTE_TOKENS = 2_200
+THINKING_TOKENS = 2_100
 
 
 def fold_cost(history_tokens: int, *, warm: bool) -> float:

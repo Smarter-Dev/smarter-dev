@@ -502,12 +502,12 @@ async def test_a_big_enough_idle_history_is_folded_by_the_real_rule(
 @pytest.mark.parametrize(
     "estimate, folds",
     [
-        (7_744, False),  # one under the break-even for an estimate
-        (7_745, True),
-        # The true break-even (6,041) is cleared by the estimate but not by the
+        (35_308, False),  # one under the break-even for an estimate
+        (35_309, True),
+        # The true break-even (27,541) is cleared by the estimate but not by the
         # estimate at the worst measured bias: a real history this size could be
         # below break-even, so it is not folded.
-        (6_041 + 500, False),
+        (27_541 + 2_000, False),
     ],
 )
 async def test_the_cold_gate_prices_the_estimate_at_the_lowest_measured_ratio(
@@ -534,19 +534,19 @@ def test_the_bot_and_the_worker_price_a_fold_the_same():
 
     The cold tables differ on purpose (the module's docstring says why): the
     worker's cold fold carries the tools and instructions and is sent with no
-    cache breakpoints, so it breaks even at 13,419 tokens (its test pins that);
-    this fold carries neither and breaks even at 6,041.
+    cache breakpoints, so it breaks even at 34,919 tokens (its test pins that);
+    this fold carries neither and breaks even at 27,541.
     """
     from smarter_dev.bot.proactive.fold_cost import break_even_tokens
     from smarter_dev.bot.proactive.fold_cost import fold_pays
 
-    assert break_even_tokens(warm=True) == 3308
-    assert break_even_tokens(warm=False) == 6041
+    assert break_even_tokens(warm=True) == 14334
+    assert break_even_tokens(warm=False) == 27541
     for tokens, warm, expected in (
-        (3307, True, False),
-        (3308, True, True),
-        (6040, False, False),
-        (6041, False, True),
+        (14333, True, False),
+        (14334, True, True),
+        (27540, False, False),
+        (27541, False, True),
         (0, True, False),
     ):
         assert fold_pays(tokens, warm=warm) is expected
@@ -554,17 +554,17 @@ def test_the_bot_and_the_worker_price_a_fold_the_same():
 
 def test_the_estimate_floor_and_its_break_evens_match_the_worker():
     """proactive-agent ``test_fold_timing.py`` pins the same floor and the same
-    warm estimate break-even; the cold one here is this fold's own (7,745)."""
+    warm estimate break-even; the cold one here is this fold's own (35,309)."""
     from smarter_dev.bot.proactive import fold_cost
 
     assert fold_cost.ESTIMATE_RATIO_FLOOR == 0.78
-    assert fold_cost.break_even_estimated_tokens(warm=True) == 4242
-    assert fold_cost.break_even_estimated_tokens(warm=False) == 7745
+    assert fold_cost.break_even_estimated_tokens(warm=True) == 18377
+    assert fold_cost.break_even_estimated_tokens(warm=False) == 35309
     for tokens, warm, expected in (
-        (4241, True, False),
-        (4242, True, True),
-        (7744, False, False),
-        (7745, False, True),
+        (18376, True, False),
+        (18377, True, True),
+        (35308, False, False),
+        (35309, False, True),
     ):
         assert fold_cost.fold_pays_estimated(tokens, warm=warm) is expected
     # Whatever the estimate's bias, down to the worst measured (real = 0.787 of
@@ -573,6 +573,32 @@ def test_the_estimate_floor_and_its_break_evens_match_the_worker():
         start = fold_cost.break_even_estimated_tokens(warm=warm)
         for estimated in range(start, start + 2000):
             assert fold_cost.fold_pays(int(estimated * 0.787), warm=warm)
+
+
+def test_the_output_term_is_the_highest_production_fold_not_the_mean():
+    """The first 8 production folds output 3,562-4,274 tokens; the rule has to
+    hold for the dear fold, so N + T is 4,300, with the measured note, 2,200,
+    as the saving's N. The worker pins the same numbers."""
+    from smarter_dev.bot.proactive import fold_cost
+
+    assert fold_cost.NOTE_TOKENS == 2_200
+    assert fold_cost.NOTE_TOKENS + fold_cost.THINKING_TOKENS == 4_300
+    assert fold_cost.NOTE_TOKENS + fold_cost.THINKING_TOKENS >= 4_274
+
+
+# Real history size H of the 8 folds production ran (Dec 2-3 2026), the worker's
+# idle gate. This sweep prices every fold cold, so none of them would fold here
+# either; the worker's test pins which of the 8 it prices warm.
+PRODUCTION_FOLD_HISTORIES = (18_644, 8_865, 6_971, 7_480, 6_387, 6_078, 6_157, 9_841)
+
+
+@pytest.mark.parametrize("history", PRODUCTION_FOLD_HISTORIES)
+def test_no_production_fold_size_pays_in_the_bots_sweep(history):
+    from smarter_dev.bot.proactive import fold_cost
+
+    worst_estimate = int(history / fold_cost.ESTIMATE_RATIO_FLOOR) + 1
+    assert not fold_cost.fold_pays(history, warm=False)
+    assert not fold_cost.fold_pays_estimated(worst_estimate, warm=False)
 
 
 # -- the 24-hour cap (#532) --
