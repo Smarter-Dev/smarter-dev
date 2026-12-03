@@ -214,16 +214,19 @@ def usage_endpoint(db_session):
         proactive_settings_module.BOT_API_GUARDS[:] = original
 
 
-def _post(client, entries, wake_id="w1"):
+def _post(client, entries, wake_id="w1", wake=None, responses=1):
+    body = {
+        "wake_id": wake_id,
+        "metered_at": "2026-10-18T12:00:00+00:00",
+        "passive": False,
+        "responses": responses,
+        "entries": entries,
+    }
+    if wake is not None:
+        body["wake"] = wake
     return client.post(
         "/api/guilds/2/channels/guild-wide/proactive-settings/usage",
-        json={
-            "wake_id": wake_id,
-            "metered_at": "2026-10-18T12:00:00+00:00",
-            "passive": False,
-            "responses": 1,
-            "entries": entries,
-        },
+        json=body,
     )
 
 
@@ -507,3 +510,163 @@ async def test_a_skim_tool_that_fails_mid_wake_bills_its_request(wake):
     assert sorted(entries[AGENT]["requests"], key=str) == sorted(
         [tokens(FIRST), tokens(SECOND)], key=str
     )
+
+
+# --- what woke the agent and what it did (#528) ------------------------------
+
+ONE_ENTRY = [
+    {
+        "model_id": AGENT,
+        "operation": "agent",
+        "input_tokens": 100,
+        "output_tokens": 10,
+    }
+]
+WATCHER_ENTRY = [
+    {
+        "model_id": "claude-haiku-5-5",
+        "operation": "watcher",
+        "input_tokens": 100,
+        "output_tokens": 10,
+    }
+]
+NOTIFICATION = "5c0a6c0e-3e0f-4a53-8e2d-7d2a0d6f9b11"
+AGENT_WAKE = {
+    "wake_id": NOTIFICATION,
+    "outcome": "completed",
+    "triggers": ["mention", "reply", "watcher"],
+    "channel_ids": ["111", "222"],
+    "notification_ids": [NOTIFICATION, "7d0c1b84-2f64-4f43-9d38-0f3c4fbe3c10"],
+    "tool_calls": {"list_channels": 2, "read_messages": 1},
+    "reactions": 1,
+    "memory_edits": 0,
+}
+WATCHER_WAKE = {
+    "wake_id": NOTIFICATION,
+    "notification_ids": [NOTIFICATION],
+    "decision": {
+        "wake": True,
+        "abstained": False,
+        "deterministic": False,
+        "messages": 4,
+        "judgments": ["mentions_bot"],
+        "confidence": 0.83,
+        "provider": "typesafe",
+    },
+}
+
+
+async def _rows(db_session):
+    return (await db_session.execute(select(UsageCostRow))).scalars().all()
+
+
+async def test_an_agent_report_lands_its_trigger_channels_and_activity(
+    usage_endpoint, db_session
+):
+    response = _post(
+        usage_endpoint,
+        ONE_ENTRY,
+        wake_id=f"{NOTIFICATION}:0123456789abcdef",
+        wake=AGENT_WAKE,
+        responses=0,
+    )
+
+    assert response.status_code == 200, response.text
+    [row] = await _rows(db_session)
+    # The ledger row is still named by the attempt; the wake is named by
+    # details, shared with the watcher row.
+    assert row.operation_key.startswith(f"proactive:{NOTIFICATION}:0123456789abcdef:")
+    assert row.details["wake_id"] == NOTIFICATION
+    assert row.details["triggers"] == ["mention", "reply", "watcher"]
+    assert row.details["channel_ids"] == ["111", "222"]
+    assert row.details["tool_calls"] == {"list_channels": 2, "read_messages": 1}
+    assert (row.details["reactions"], row.details["memory_edits"]) == (1, 0)
+    assert row.details["outcome"] == "completed"
+    assert row.details["responses"] == 0
+    # The row's existing keys are untouched.
+    assert row.details["channel_id"] == "guild-wide"
+    assert row.details["guild_id"] == "2"
+
+
+async def test_a_watcher_report_lands_jevs_decision_and_the_shared_wake_id(
+    usage_endpoint, db_session
+):
+    response = _post(
+        usage_endpoint,
+        WATCHER_ENTRY,
+        wake_id=NOTIFICATION,
+        wake=WATCHER_WAKE,
+        responses=0,
+    )
+
+    assert response.status_code == 200, response.text
+    [row] = await _rows(db_session)
+    assert row.operation_type == "proactive-watcher"
+    assert row.details["wake_id"] == NOTIFICATION
+    assert row.details["decision"]["wake"] is True
+    assert row.details["decision"]["confidence"] == 0.83
+    assert row.details["decision"]["abstained"] is False
+    assert "failure" not in row.details["decision"]
+    assert row.details["notification_ids"] == [NOTIFICATION]
+
+
+async def test_a_report_without_the_wake_object_writes_the_rows_it_always_did(
+    usage_endpoint, db_session
+):
+    # A worker or a bot from before #528.
+    assert _post(usage_endpoint, ONE_ENTRY).status_code == 200
+
+    [row] = await _rows(db_session)
+    assert row.details == {
+        "guild_id": "2",
+        "channel_id": "guild-wide",
+        "passive": False,
+        "responses": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**AGENT_WAKE, "triggers": ["kai said: hello there, wake up"]},
+        {**AGENT_WAKE, "channel_ids": ["#general"]},
+        {**AGENT_WAKE, "tool_calls": {"list_channels": -1}},
+        {**AGENT_WAKE, "reactions": "many"},
+        {**AGENT_WAKE, "outcome": "kai@example.com"},
+        {"decision": {"wake": True, "failure": "Timeout: kai asked about invoice 42"}},
+        "not an object",
+    ],
+)
+async def test_a_wake_object_that_does_not_validate_is_dropped_but_spend_is_kept(
+    usage_endpoint, db_session, bad
+):
+    response = _post(usage_endpoint, ONE_ENTRY, wake=bad)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["recorded"] == 1
+    [row] = await _rows(db_session)
+    assert row.input_tokens == 100
+    assert "triggers" not in row.details and "decision" not in row.details
+    assert row.details["responses"] == 1
+
+
+async def test_text_never_reaches_the_ledger_through_the_wake_object(
+    usage_endpoint, db_session
+):
+    wake = {**AGENT_WAKE, "unexpected": "PRIVATE message text"}
+
+    assert _post(usage_endpoint, ONE_ENTRY, wake=wake).status_code == 200
+
+    [row] = await _rows(db_session)
+    assert "PRIVATE" not in str(row.details)
+    assert row.details["triggers"] == ["mention", "reply", "watcher"]
+
+
+async def test_a_retried_report_still_writes_nothing_the_second_time(
+    usage_endpoint, db_session
+):
+    first = _post(usage_endpoint, ONE_ENTRY, wake=AGENT_WAKE)
+    second = _post(usage_endpoint, ONE_ENTRY, wake=AGENT_WAKE)
+
+    assert (first.json()["recorded"], second.json()["recorded"]) == (1, 0)
+    assert len(await _rows(db_session)) == 1

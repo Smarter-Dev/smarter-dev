@@ -16,6 +16,7 @@ channel — so no DELETE is needed; disabling writes ``enabled=false``.
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 
 from litestar import Controller
@@ -23,6 +24,7 @@ from litestar import get
 from litestar import post
 from litestar import put
 from litestar.status_codes import HTTP_200_OK
+from pydantic import ValidationError
 from skrift.auth.guards import APIKeyOnly
 from skrift.auth.guards import Permission
 from sqlalchemy import select
@@ -39,6 +41,7 @@ from smarter_dev.web.api_native.schemas import ProactiveAgentHistoryWrite
 from smarter_dev.web.api_native.schemas import ProactiveChannelSettingsRead
 from smarter_dev.web.api_native.schemas import ProactiveChannelSettingsWrite
 from smarter_dev.web.api_native.schemas import ProactiveUsageEntry
+from smarter_dev.web.api_native.schemas import ProactiveWakeDetails
 from smarter_dev.web.api_native.schemas import ProactiveWakeUsageRead
 from smarter_dev.web.api_native.schemas import ProactiveWakeUsageWrite
 from smarter_dev.web.crud import get_proactive_agent_history
@@ -147,6 +150,36 @@ class ProactiveAgentHistoryController(Controller):
         return response
 
 
+logger = logging.getLogger(__name__)
+
+
+def _wake_details(data: ProactiveWakeUsageWrite) -> dict:
+    """The ``details`` keys of a report's ``wake`` object (#528).
+
+    Spend is the ledger's job and the wake object is an extra: one that does
+    not validate (a stray character in an id, a key from a newer worker with a
+    bad value) is dropped whole, and the rows are written without it. Only
+    the names of the offending fields are logged, never their values.
+    """
+    if not data.wake:
+        return {}
+    if not isinstance(data.wake, dict):
+        logger.warning(
+            "proactive usage report wake=%s dropped details: not an object",
+            data.wake_id,
+        )
+        return {}
+    try:
+        return ProactiveWakeDetails.model_validate(data.wake).ledger_details()
+    except ValidationError as error:
+        logger.warning(
+            "proactive usage report wake=%s dropped invalid details: %s",
+            data.wake_id,
+            sorted({".".join(str(p) for p in e["loc"]) for e in error.errors()}),
+        )
+        return {}
+
+
 class ProactiveChannelSettingsController(Controller):
     """Per-channel proactive-bot settings (one row per channel, PUT upserts)."""
 
@@ -210,6 +243,7 @@ class ProactiveChannelSettingsController(Controller):
         long-context tier is decided per request), the totals at the base rate
         when it does not (a worker from before #211).
         """
+        wake_details = _wake_details(data)
         recorded = 0
         for entry in data.entries:
             operation_key = (
@@ -250,6 +284,8 @@ class ProactiveChannelSettingsController(Controller):
                             if entry.requests is not None
                             else {}
                         ),
+                        # Trigger, channels, decision and activity (#528).
+                        **wake_details,
                     },
                 )
             )

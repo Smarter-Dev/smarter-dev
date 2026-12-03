@@ -38,6 +38,7 @@ from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from uuid import UUID
 from uuid import uuid4
 
 import hikari
@@ -812,8 +813,12 @@ class ProactiveRuntime:
         *,
         passive: bool = False,
         watcher_usage: dict[str, dict] | None = None,
+        notification_id: UUID | None = None,
     ) -> None:
         """Route one notification to the embedded and/or extracted consumer.
+
+        ``notification_id`` names the notification on the wire, so the
+        watcher's ledger row can carry the id the agent's wake is named by.
 
         ``shadow`` deliberately publishes both copies while only the embedded
         consumer owns side effects. ``external`` publishes only Redis and never
@@ -839,6 +844,7 @@ class ProactiveRuntime:
             guild_id=guild_id,
             passive=passive,
             watcher_usage=watcher_usage,
+            notification_id=notification_id,
         )
         if destination == SHADOW_EXECUTION_MODE:
             await redis_queue.publish_shadow(envelope)
@@ -1081,6 +1087,44 @@ def _usage_totals(usage: dict) -> dict:
     return {key: value for key, value in usage.items() if key != "requests"}
 
 
+def _watcher_wake_report(
+    producer_details: dict,
+    *,
+    messages: int,
+    notification_ids: list[UUID],
+) -> dict:
+    """The watcher's decision for its ledger row (#528): ids, booleans and
+    counts, never the reason or summary, which quote messages.
+
+    ``wake_id`` is the id of the first notification the decision produced:
+    the id the agent's wake is named by when this one leads the wake.
+    ``notification_ids`` are all of them, which the agent's row also lists.
+    """
+    decision = producer_details.get("watcher") or {}
+    classifier = decision.get("classifier") or {}
+    judgments = classifier.get("judgments") or {}
+    report: dict = {
+        "decision": {
+            "wake": bool(decision.get("wake")),
+            "abstained": bool(classifier.get("abstained")),
+            "deterministic": bool(decision.get("deterministic")),
+            "messages": messages,
+            "judgments": sorted(name for name, held in judgments.items() if held),
+        },
+        "notification_ids": [str(value) for value in notification_ids],
+    }
+    for key, value in (
+        ("confidence", classifier.get("minimum_confidence")),
+        ("failure", classifier.get("failure")),
+        ("provider", classifier.get("provider")),
+    ):
+        if value is not None:
+            report["decision"][key] = value
+    if notification_ids:
+        report["wake_id"] = str(notification_ids[0])
+    return report
+
+
 async def _record_usage(
     service,
     *,
@@ -1091,6 +1135,8 @@ async def _record_usage(
     responses: int,
     operation: str,
     usage_by_model: dict[str, dict] | None,
+    wake_id: str | None = None,
+    wake: dict | None = None,
 ) -> None:
     entries = [
         {
@@ -1116,11 +1162,13 @@ async def _record_usage(
         await service.record_wake_usage(
             guild_id,
             channel_id,
-            wake_id=uuid4().hex,
+            wake_id=wake_id or uuid4().hex,
             metered_at=metered_at,
             passive=passive,
             responses=responses,
             entries=entries,
+            # Rows that have no decision to record send nothing extra.
+            **({"wake": wake} if wake is not None else {}),
         )
     except Exception:  # noqa: BLE001 — the ledger must not stop either loop
         log_exception(logger, "failed to persist proactive usage")
@@ -1271,13 +1319,22 @@ async def _run_producer_once(
             and run.execution_mode_for(state.guild_id) != EXTERNAL_EXECUTION_MODE
         ):
             run.guild_state_for(int(state.guild_id)).pending_passive_wake = passive
-        for notification in produced_queue.items:
+        produced_ids = [uuid4() for _ in produced_queue.items]
+        for notification, notification_id in zip(
+            produced_queue.items, produced_ids, strict=True
+        ):
             await run.enqueue_notification(
                 state.guild_id,
                 notification,
                 passive=passive,
                 watcher_usage=usage_by_model,
+                notification_id=notification_id,
             )
+        wake_report = _watcher_wake_report(
+            details,
+            messages=len(watcher_messages),
+            notification_ids=produced_ids,
+        )
         await _record_usage(
             service,
             guild_id=state.guild_id,
@@ -1287,6 +1344,8 @@ async def _run_producer_once(
             responses=0,
             operation="watcher",
             usage_by_model=usage_by_model,
+            wake_id=wake_report.get("wake_id"),
+            wake=wake_report,
         )
     if new_messages:
         state.last_reviewed_message_id = new_messages[-1].id

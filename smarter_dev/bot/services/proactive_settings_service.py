@@ -188,8 +188,13 @@ class ProactiveSettingsService(BaseService):
         passive: bool,
         responses: int,
         entries: list[dict],
+        wake: dict | None = None,
     ) -> None:
-        """Report one wake's per-model token spend to the usage ledger."""
+        """Report one wake's per-model token spend to the usage ledger.
+
+        ``wake`` is the watcher's decision for the row (ids and counts only);
+        a server from before #528 ignores it.
+        """
         await self._api_client.post(
             f"{self._path(guild_id, channel_id)}/usage",
             json_data={
@@ -198,6 +203,7 @@ class ProactiveSettingsService(BaseService):
                 "passive": passive,
                 "responses": responses,
                 "entries": entries,
+                **({"wake": wake} if wake is not None else {}),
             },
         )
 

@@ -281,6 +281,7 @@ class _StubSettingsService:
         passive,
         responses,
         entries,
+        wake=None,
     ):
         if self.usage_error is not None:
             raise self.usage_error
@@ -293,6 +294,7 @@ class _StubSettingsService:
                 "passive": passive,
                 "responses": responses,
                 "entries": entries,
+                "wake": wake,
             }
         )
 
@@ -2255,3 +2257,181 @@ def test_render_memory_block_includes_facts_and_counts_them_as_content():
         facts="Server is Pine.",
     )
     assert "FACTS" in block and "Server is Pine." in block
+
+
+# --- what woke the agent, and what Jev decided (#528) ------------------------
+
+
+def _jev_details(**classifier):
+    return {
+        "watcher": {
+            "wake": True,
+            "reason": "PRIVATE kai asked about the invoice",
+            "classifier": {
+                "provider": "typesafe",
+                "abstained": False,
+                "minimum_confidence": 0.83,
+                "judgments": {"mentions_bot": True, "off_topic": False},
+                **classifier,
+            },
+        }
+    }
+
+
+def test_watcher_report_records_jev_decision_and_the_wake_id():
+    report = proactive._watcher_wake_report(
+        _jev_details(),
+        messages=1,
+        notification_ids=[uuid4(), uuid4()],
+    )
+
+    assert report["decision"] == {
+        "wake": True,
+        "abstained": False,
+        "deterministic": False,
+        "messages": 1,
+        "judgments": ["mentions_bot"],
+        "confidence": 0.83,
+        "provider": "typesafe",
+    }
+    assert report["wake_id"] == report["notification_ids"][0]
+    assert len(report["notification_ids"]) == 2
+    # The decision's reason quotes messages and never reaches the ledger.
+    assert "PRIVATE" not in str(report)
+
+
+def test_a_jev_failure_is_reported_as_an_abstention_with_its_cause():
+    report = proactive._watcher_wake_report(
+        {
+            "watcher": {
+                "wake": False,
+                "classifier": {
+                    "provider": "typesafe",
+                    "abstained": True,
+                    "failure": "TimeoutError",
+                },
+            }
+        },
+        messages=3,
+        notification_ids=[],
+    )
+
+    assert report["decision"] == {
+        "wake": False,
+        "abstained": True,
+        "deterministic": False,
+        "messages": 3,
+        "judgments": [],
+        "failure": "TimeoutError",
+        "provider": "typesafe",
+    }
+    # Nothing was produced, so there is no notification to name the wake by.
+    assert report["notification_ids"] == [] and "wake_id" not in report
+
+
+async def test_the_producer_row_is_named_by_the_notification_it_produced(wake_setup):
+    wake_setup.producer_usage["z-ai/glm-5.3-flash"] = {
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "cache_read_tokens": 0,
+    }
+    published = []
+
+    async def enqueue(guild_id, notification, **kwargs):
+        published.append(kwargs["notification_id"])
+
+    wake_setup.runtime.enqueue_notification = enqueue
+    state = wake_setup.runtime.state_for(2, 1)
+    state.buffer.append(proactive.channel_message_from_hikari(_hikari_message(id=555)))
+
+    await proactive._run_producer(state)
+
+    [record] = wake_setup.service.recorded_usage
+    [notification_id] = published
+    assert record["wake_id"] == str(notification_id)
+    assert record["wake"]["wake_id"] == str(notification_id)
+    assert record["wake"]["notification_ids"] == [str(notification_id)]
+    assert record["wake"]["decision"]["wake"] is True
+
+
+async def test_a_watcher_that_produces_nothing_keeps_a_fresh_row_id(
+    wake_setup, monkeypatch
+):
+    class Quiet(_StubProducer):
+        async def produce(self, context):
+            self.details = _jev_details(abstained=True, failure="TimeoutError")
+            self.details["watcher"]["wake"] = False
+            self.wake_produced = False
+            return {
+                "z-ai/glm-5.3-flash": {
+                    "input_tokens": 10,
+                    "output_tokens": 1,
+                    "cache_read_tokens": 0,
+                }
+            }
+
+    monkeypatch.setattr(
+        proactive, "WatcherProducer", lambda **kw: Quiet(kw["notification_queue"])
+    )
+    state = wake_setup.runtime.state_for(2, 1)
+    state.buffer.append(proactive.channel_message_from_hikari(_hikari_message(id=555)))
+
+    await proactive._run_producer(state)
+
+    # A no-wake evaluation is still a row: it is what the wake rate divides by.
+    [record] = wake_setup.service.recorded_usage
+    decision = record["wake"]["decision"]
+    assert (decision["wake"], decision["abstained"]) == (False, True)
+    assert decision["failure"] == "TimeoutError"
+    assert record["wake"]["notification_ids"] == []
+    assert len(record["wake_id"]) == 32
+
+
+class _RecordingRedisQueue:
+    def __init__(self):
+        self.published = []
+
+    async def set_execution_owner(self, guild_id, owner):
+        pass
+
+    async def publish(self, envelope, forum_post=False):
+        self.published.append(envelope)
+
+
+async def test_the_notification_id_chosen_by_the_bot_is_the_one_on_the_wire(
+    wake_setup, monkeypatch
+):
+    queue = _RecordingRedisQueue()
+    run = wake_setup.runtime
+    run.execution_mode = proactive.EXTERNAL_EXECUTION_MODE
+    monkeypatch.setattr(run, "redis_notification_queue", lambda: queue)
+    chosen = uuid4()
+
+    await run.enqueue_notification(
+        "2",
+        watcher_summary_notification(
+            summary="x",
+            message_ids=["1"],
+            wake=True,
+            created_at=datetime.now(UTC),
+            channel_id="1",
+            channel_name="general",
+        ),
+        notification_id=chosen,
+    )
+    await run.enqueue_notification(
+        "2",
+        watcher_summary_notification(
+            summary="x",
+            message_ids=["1"],
+            wake=True,
+            created_at=datetime.now(UTC),
+            channel_id="1",
+            channel_name="general",
+        ),
+    )
+
+    named, unnamed = queue.published
+    assert named.notification_id == chosen
+    # A caller that names nothing still gets a fresh id.
+    assert unnamed.notification_id not in (chosen, None)
