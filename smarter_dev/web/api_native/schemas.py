@@ -7,10 +7,10 @@ endpoints, providing proper validation, serialization, and documentation.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator, field_serializer
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, field_validator, field_serializer
 
 from smarter_dev.shared.model_catalog import ReasoningLevel, is_valid_model_key
 from smarter_dev.web.models import MAX_MEMORY_NOTE_CHARS
@@ -1206,6 +1206,67 @@ class ProactiveUsageEntry(BaseAPIModel):
     )
 
 
+# Every string the ledger takes from a wake report is an id, a kind or a name
+# of ours, never text a member wrote: the patterns refuse anything else.
+_LedgerId = Annotated[str, StringConstraints(pattern=r"^[0-9A-Za-z_.:-]{1,64}$")]
+_LedgerWord = Annotated[str, StringConstraints(pattern=r"^[0-9A-Za-z_.-]{1,64}$")]
+
+
+class ProactiveJevDecision(BaseAPIModel):
+    """What the watcher decided about one batch of messages (#528)."""
+
+    wake: bool = Field(description="Whether the watcher woke the agent")
+    confidence: float | None = Field(
+        None, ge=0, le=1, description="The least confident judgment, when known"
+    )
+    abstained: bool = Field(False, description="Low confidence or a failure")
+    failure: _LedgerWord | None = Field(
+        None, description="Error class or cause when the classifier failed"
+    )
+    deterministic: bool = Field(
+        False, description="A mention or reply woke it without the classifier"
+    )
+    provider: _LedgerWord | None = Field(
+        None, description="'typesafe' is Jev; 'generative' is a language model"
+    )
+    judgments: list[_LedgerWord] = Field(
+        default_factory=list, max_length=16, description="Judgments that held"
+    )
+    messages: int = Field(0, ge=0, description="Messages judged in the batch")
+
+
+class ProactiveWakeDetails(BaseAPIModel):
+    """What triggered a proactive wake and what it did, ids and counts only.
+
+    Both rows of a wake send one: the watcher's carries ``decision`` and the
+    id of the notification it produced; the agent's carries the triggers and
+    the activity. ``wake_id`` is the notification id the agent's wake is
+    named by, and ``notification_ids`` hold every notification of the wake,
+    so a watcher row meets the agent row it woke on either.
+    """
+
+    wake_id: _LedgerId | None = None
+    outcome: Literal["completed", "failed"] | None = None
+    triggers: list[_LedgerWord] = Field(default_factory=list, max_length=32)
+    channel_ids: list[_LedgerId] = Field(default_factory=list, max_length=100)
+    notification_ids: list[_LedgerId] = Field(default_factory=list, max_length=100)
+    tool_calls: dict[_LedgerWord, int] = Field(default_factory=dict, max_length=64)
+    reactions: int | None = Field(None, ge=0)
+    memory_edits: int | None = Field(None, ge=0)
+    decision: ProactiveJevDecision | None = None
+
+    @field_validator("tool_calls")
+    @classmethod
+    def _counts_not_negative(cls, value: dict[str, int]) -> dict[str, int]:
+        if any(count < 0 for count in value.values()):
+            raise ValueError("tool call counts cannot be negative")
+        return value
+
+    def ledger_details(self) -> dict:
+        """The keys it adds to a ledger row's ``details``: the ones sent."""
+        return self.model_dump(include=self.model_fields_set, exclude_none=True)
+
+
 class ProactiveWakeUsageWrite(BaseAPIModel):
     """Request body recording one proactive wake's spend in the usage ledger."""
 
@@ -1219,6 +1280,13 @@ class ProactiveWakeUsageWrite(BaseAPIModel):
     responses: int = Field(ge=0, description="Channel messages the wake sent")
     entries: list[ProactiveUsageEntry] = Field(
         max_length=16, description="Per-model token usage for the wake"
+    )
+    # Optional: a bot or worker from before #528 never sends it, and a server
+    # from before it ignores it.
+    # Held as sent and checked against ProactiveWakeDetails by the endpoint,
+    # so a malformed one costs the row its details, never the spend report.
+    wake: Any = Field(
+        None, description="What triggered the wake and what it did (an object)"
     )
 
 
