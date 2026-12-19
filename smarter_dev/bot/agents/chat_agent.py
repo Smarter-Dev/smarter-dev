@@ -24,6 +24,7 @@ from pathlib import Path
 from pydantic_ai import Agent
 from pydantic_ai import PromptedOutput
 from pydantic_ai.capabilities import ProcessHistory
+from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import Model
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.google import GoogleModelSettings
@@ -40,6 +41,7 @@ from smarter_dev.bot.agents.chat_tools import chat_tool_functions
 from smarter_dev.bot.agents.handler_tools import handler_tool_functions
 from smarter_dev.bot.agents.model_router import build_model_for
 from smarter_dev.bot.agents.model_router import model_settings_for
+from smarter_dev.bot.privacy.gate import blank_model_messages
 from smarter_dev.shared.model_catalog import MODEL_CATALOG
 from smarter_dev.shared.model_catalog import CatalogModel
 from smarter_dev.shared.model_catalog import direct_claude_model
@@ -174,6 +176,13 @@ def resolved_reasoning_level(
     return effective.value if effective is not None else None
 
 
+async def history_by_current_choices(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """The run's history checked against the current list before each model
+    request (a history processor), ahead of compaction so a fold summary is
+    never written from what someone hid during the turn."""
+    return blank_model_messages(messages)
+
+
 # One agent per resolved (model id, reasoning level). A per-channel override
 # means we can no longer share a single global agent, so agents are cached by the
 # wire model id *and* reasoning level they were built for — two channels on the
@@ -210,6 +219,7 @@ def get_chat_agent(
             ],
             model_settings=_model_settings_for(resolved_id, reasoning_level),
             capabilities=[
+                ProcessHistory(history_by_current_choices),
                 ProcessHistory(compact_history),
                 ProcessHistory(tool_budget_notice),
             ],
@@ -253,6 +263,7 @@ def get_worker_agent(
             ],
             model_settings=_model_settings_for(resolved_id, reasoning_level),
             capabilities=[
+                ProcessHistory(history_by_current_choices),
                 ProcessHistory(compact_history),
                 ProcessHistory(tool_budget_notice),
             ],

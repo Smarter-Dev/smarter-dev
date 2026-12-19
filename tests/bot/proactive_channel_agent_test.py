@@ -79,7 +79,7 @@ async def test_disabled_channel_is_rejected_before_native_tool_budget_spend():
         SimpleNamespace(deps=deps), channel_id="not-enabled"
     )
 
-    assert answer.split("\n", 1)[1] == (
+    assert answer.return_value.split("\n", 1)[1] == (
         "Channel not-enabled is not enabled for the proactive bot."
     )
     assert deps.budget.used == 0

@@ -15,6 +15,7 @@ from collections.abc import Awaitable
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from inspect import isawaitable
@@ -22,6 +23,8 @@ from pathlib import Path
 
 from pydantic_ai import Agent
 from pydantic_ai import RunContext
+from pydantic_ai import ToolReturn
+from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from pydantic_ai.messages import ModelRequest
@@ -34,9 +37,15 @@ from smarter_dev.bot.agents.response_fitting import SUMMARIZE_THRESHOLD
 from smarter_dev.bot.privacy.attribution import ATTRIBUTION_MARK
 from smarter_dev.bot.privacy.attribution import MEMORY_NOTE_PREFIX
 from smarter_dev.bot.privacy.attribution import proactive_history_attributed
+from smarter_dev.bot.privacy.gate import MEMBER_MESSAGE_TOOLS
+from smarter_dev.bot.privacy.gate import blank_proactive_messages
+from smarter_dev.bot.privacy.gate import checked_ledgered_text
+from smarter_dev.bot.proactive.channel_labels import CHANNEL_LIST_TITLE
+from smarter_dev.bot.proactive.channel_labels import channel_list_line
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.environment import WakeActions
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
 from smarter_dev.bot.proactive.timestamps import utc_timestamp
 from smarter_dev.bot.proactive.types import ProposedReaction
 from smarter_dev.bot.proactive.types import ProposedResponse
@@ -115,7 +124,13 @@ class AgentDeps:
     # the covered messages consumed); None means nothing queues mid-run.
     # The guild consumer's is async: it reads a forum post's own settings
     # before letting the agent act there (#248).
-    drain_notifications: Callable[[], str | Awaitable[str]] | None = None
+    drain_notifications: (
+        Callable[[], str | LedgeredText | Awaitable[str | LedgeredText]] | None
+    ) = None
+    # The wake brief's ledger (message_privacy), stored on the brief's model
+    # request so every later read of the history checks it message by
+    # message. None for a brief built without one (read the strict way).
+    brief_ledger: LedgeredText | None = None
     # Environments already resolved from a callable provider this wake; in
     # production the provider hits Discord REST, so each channel is fetched
     # at most once no matter how many tools read it.
@@ -207,18 +222,33 @@ def tool_errors_returned(tool_function):
     what went wrong instead.
     """
 
+    reads_member_messages = tool_function.__name__ in MEMBER_MESSAGE_TOOLS
+
     @functools.wraps(tool_function)
     async def guarded_tool(ctx, *args, **kwargs):
         try:
             result = await tool_function(ctx, *args, **kwargs)
         except Exception as error:  # noqa: BLE001 — surfaced to the agent
             log_exception(logger, "proactive tool %s failed", tool_function.__name__)
-            result = (
+            failure = (
                 f"Tool {tool_function.__name__} failed: "
                 f"{type(error).__name__}: {error}. Adjust your approach or "
                 "try another tool."
             )
+            # A member-message tool's text without a ledger is withheld
+            # while anyone is restricted; this one quotes no message.
+            result = LedgeredText.plain(failure) if reads_member_messages else failure
         completed_at = utc_timestamp(datetime.now(UTC))
+        if isinstance(result, LedgeredText):
+            # Checked now, after any await in the tool: a member who changed
+            # their choice while the tool ran (or since the channel copy
+            # was cached) is read by the choice they hold now. The ledger
+            # rides on the tool return's own metadata, so the stored history
+            # keeps it (message_privacy).
+            stamped = checked_ledgered_text(
+                LedgeredText.plain(f"[tool_completed_at={completed_at}]") + result
+            )
+            return ToolReturn(return_value=stamped.text, metadata=stamped.metadata())
         if isinstance(result, str):
             return f"[tool_completed_at={completed_at}]\n{result}"
         return {"tool_completed_at": completed_at, "result": result}
@@ -226,14 +256,62 @@ def tool_errors_returned(tool_function):
     return guarded_tool
 
 
+def with_brief_ledger(
+    messages: list[ModelMessage], brief: str, brief_ledger: LedgeredText
+) -> list[ModelMessage]:
+    """The wake's messages with the brief's ledger on the request that
+    carries it, so the stored history is checked message by message.
+
+    A ledger whose text differs from the brief describes something else;
+    the request is left without one and read the strict way.
+    """
+    if brief_ledger.text != brief:
+        return messages
+    for message_index, message in enumerate(messages):
+        if not isinstance(message, ModelRequest):
+            continue
+        for part_index, part in enumerate(message.parts):
+            if isinstance(part, UserPromptPart) and part.content == brief:
+                ledgered_request = replace(
+                    message,
+                    metadata={
+                        **(message.metadata or {}),
+                        **brief_ledger.request_metadata(part_index),
+                    },
+                )
+                return [
+                    *messages[:message_index],
+                    ledgered_request,
+                    *messages[message_index + 1 :],
+                ]
+    return messages
+
+
+async def history_by_current_choices(
+    ctx: RunContext[AgentDeps], messages: list[ModelMessage]
+) -> list[ModelMessage]:
+    """The run's history checked against the current list before each model
+    request (a history processor).
+
+    A tool return read earlier in this wake, and the brief, are read by the
+    choice each member holds now, not the one they held when it was built.
+    The brief's ledger is attached first, so its lines are checked message
+    by message instead of the strict way.
+    """
+    brief_ledger = ctx.deps.brief_ledger if ctx.deps is not None else None
+    if brief_ledger is not None:
+        messages = with_brief_ledger(messages, brief_ledger.text, brief_ledger)
+    return blank_proactive_messages(messages)
+
+
 def render_channel_list(enabled_channels: dict[str, str]) -> str:
     if not enabled_channels:
         return "You are not enabled in any channels."
     lines = "\n".join(
-        f"- {channel_id} — #{channel_name}"
+        channel_list_line(channel_id, channel_name)
         for channel_id, channel_name in enabled_channels.items()
     )
-    return f"Channels you are enabled in (channel_id — name):\n{lines}"
+    return f"{CHANNEL_LIST_TITLE}\n{lines}"
 
 
 def build_agent_system_prompt(
@@ -285,23 +363,24 @@ def build_kimi_agent(
         deps_type=deps_type,
         output_type=str,
         system_prompt=system_prompt,
+        capabilities=[ProcessHistory(history_by_current_choices)],
     )
 
     @agent.tool
     @tool_errors_returned
     async def lookup_message(
         ctx: RunContext[AgentDeps], channel_id: str, message_id: str
-    ) -> str:
+    ) -> LedgeredText:
         """Fetch one channel message verbatim by its message id."""
         if error := disabled_channel_error(ctx.deps, channel_id):
-            return error
+            return LedgeredText.plain(error)
         if not ctx.deps.budget.try_spend():
-            return BUDGET_EXHAUSTED
+            return LedgeredText.plain(BUDGET_EXHAUSTED)
         env = await ctx.deps.channel_env(channel_id)
         message = env.lookup(message_id)
         if message is None:
-            return f"No message with id {message_id} is visible."
-        return env.render([message])
+            return LedgeredText.plain(f"No message with id {message_id} is visible.")
+        return env.render_ledgered([message])
 
     @agent.tool
     @tool_errors_returned
@@ -310,15 +389,15 @@ def build_kimi_agent(
         channel_id: str,
         limit: int = 20,
         before_message_id: str | None = None,
-    ) -> str:
+    ) -> LedgeredText:
         """Pull the last `limit` channel messages, optionally before a given
         message id."""
         if error := disabled_channel_error(ctx.deps, channel_id):
-            return error
+            return LedgeredText.plain(error)
         if not ctx.deps.budget.try_spend():
-            return BUDGET_EXHAUSTED
+            return LedgeredText.plain(BUDGET_EXHAUSTED)
         env = await ctx.deps.channel_env(channel_id)
-        return env.render(env.history(limit, before_id=before_message_id))
+        return env.render_ledgered(env.history(limit, before_id=before_message_id))
 
     @agent.tool
     @tool_errors_returned
@@ -327,18 +406,22 @@ def build_kimi_agent(
         channel_id: str,
         around_message_id: str,
         radius: int = 40,
-    ) -> str:
+    ) -> LedgeredText:
         """Have the fast watcher model skim the messages around an id,
         returning a summary with verbatim snippets and message/user ids."""
         if error := disabled_channel_error(ctx.deps, channel_id):
-            return error
+            return LedgeredText.plain(error)
         if not ctx.deps.budget.try_spend():
-            return BUDGET_EXHAUSTED
+            return LedgeredText.plain(BUDGET_EXHAUSTED)
         env = await ctx.deps.channel_env(channel_id)
         messages = env.slice_around(around_message_id, radius=radius)
         if not messages:
-            return f"No message with id {around_message_id} is visible."
-        return await ctx.deps.skim_transcript(env.render(messages))
+            return LedgeredText.plain(f"No message with id {around_message_id} is visible.")
+        # The skim model reads only what the current list allows; its
+        # summary may draw on any message it read.
+        transcript = checked_ledgered_text(env.render_ledgered(messages))
+        summary = await ctx.deps.skim_transcript(transcript.text)
+        return LedgeredText.from_parts([(summary, transcript.message_facts())])
 
     @agent.tool
     @tool_errors_returned
@@ -476,12 +559,12 @@ def build_kimi_agent(
 
     @agent.tool
     @tool_errors_returned
-    async def read_notifications(ctx: RunContext[AgentDeps]) -> str:
+    async def read_notifications(ctx: RunContext[AgentDeps]) -> str | LedgeredText:
         """Read notifications that queued while you've been working: new
         mentions verbatim, other new messages as grouped summaries. Free —
         never spends your tool budget. Check before you finish a wake."""
         if ctx.deps.drain_notifications is None:
-            return "No new notifications."
+            return LedgeredText.plain("No new notifications.")
         drained = ctx.deps.drain_notifications()
         if isawaitable(drained):
             drained = await drained
@@ -682,6 +765,10 @@ class KimiAgentRunner:
     unreported_usage: dict[str, dict] = field(default_factory=dict)
 
     async def wake(self, brief: str, deps: AgentDeps) -> tuple[str, dict]:
+        # Loaded and checked before the caller's own awaits (a memory
+        # refresh): read again by the current list before any model, the
+        # compaction summarize included, sees it.
+        self.history = blank_proactive_messages(self.history)
         compacted = await compact_agent_history(
             self.history, token_limit=self.token_limit, summarize=self.summarize
         )
@@ -711,5 +798,9 @@ class KimiAgentRunner:
                     meter_usage_dict(meter),
                 )
             raise
-        self.history = [*self.history, *result.new_messages()]
+        wake_messages = result.new_messages()
+        # Some callers (tests, the eval) wake without deps.
+        if deps is not None and deps.brief_ledger is not None:
+            wake_messages = with_brief_ledger(wake_messages, brief, deps.brief_ledger)
+        self.history = [*self.history, *wake_messages]
         return result.output, usage_dict(result.usage, new_messages(result))

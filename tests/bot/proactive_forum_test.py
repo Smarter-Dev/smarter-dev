@@ -24,6 +24,7 @@ import pytest
 
 from smarter_dev.bot import forum_posts
 from smarter_dev.bot.plugins import proactive
+from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.proactive.agent import ToolBudget
 from smarter_dev.bot.proactive.environment import WakeActions
 from smarter_dev.bot.proactive.notifications import mention_notification
@@ -370,7 +371,9 @@ async def test_a_post_with_no_row_runs_on_its_forums_settings(forum_setup):
     assert [m.id for m in state.buffer] == []
     context, store = setup.produced[0]
     assert context.channel_id == str(POST)
-    assert context.channel_name == "How do I sort a dict?"
+    # A post is named by its id: its title belongs to the post's author, whose
+    # privacy choice can change after the label is saved.
+    assert context.channel_name == ""
     # The forum's watch instructions, not an empty store of the post's.
     assert [entry.text for entry in store.entries] == ["python questions"]
 
@@ -477,8 +480,10 @@ async def test_an_opening_mention_reaches_the_agent_with_title_and_tags(forum_se
     mention = next(
         n for n in setup.run.guild_state_for(GUILD).queue.items if n.kind == "mention"
     )
+    # The title stays in the opening message, which its own author wrote; the
+    # label that outlives the message names the post by its id.
     assert 'titled "How do I sort a dict?" (tags: python, help)' in mention.body
-    assert mention.channel_name == "How do I sort a dict?"
+    assert mention.channel_name == ""
 
 
 async def test_an_uncached_posts_tags_are_read_from_its_forum(forum_setup):
@@ -515,11 +520,10 @@ async def test_two_posts_keep_separate_buffers_cursors_and_replies(forum_setup):
     )
     (consumer,) = setup.consumers
     labels = consumer.at_start
+    # A post's title and tags are its author's: the label names the forum.
     assert labels == {
-        str(
-            POST
-        ): "How do I sort a dict? (post in forum #help-forum; tags: python, help)",
-        str(OTHER_POST): "Async help (post in forum #help-forum)",
+        str(POST): "post in forum #help-forum",
+        str(OTHER_POST): "post in forum #help-forum",
     }
     sent_to = [call.args[0] for call in setup.bot.rest.create_message.await_args_list]
     assert sent_to == [POST, OTHER_POST]
@@ -898,11 +902,9 @@ async def test_an_opted_out_authors_post_title_never_reaches_the_agent(
     await proactive._run_producer(setup.run.channel_states[POST])
     await _wake(setup)
 
-    queued_names = {setup.consumers[0].at_start[str(POST)]}
-    assert "How do I sort a dict?" not in str(queued_names)
-    assert forum_posts.HIDDEN_POST_TITLE in setup.consumers[0].at_start[str(POST)]
+    assert setup.consumers[0].at_start[str(POST)] == "post in forum #help-forum"
     assert proactive._channel_name_for_id(setup.bot, str(POST)) == (
-        forum_posts.HIDDEN_POST_TITLE
+        "post in forum #help-forum"
     )
 
 
@@ -1596,6 +1598,34 @@ async def test_a_new_post_that_mentions_the_bot_wakes_it_once(forum_setup):
     assert "watcher_summary" not in kinds
 
 
+async def test_a_replies_and_mentions_only_members_mention_opener_wakes_it_once(
+    forum_setup,
+):
+    setup = _new_posts_forum(forum_setup)
+    get_blocked_users().load(2, [], directed_only_user_ids=["901"])
+
+    await proactive.on_guild_message(
+        _event(POST, _message(POST, content="<@999> help?", mentions=(999,)))
+    )
+
+    queued = setup.run.guild_state_for(GUILD).queue.items
+    [mention] = [n for n in queued if n.kind == "mention"]
+    assert "help?" in mention.body
+    assert "watcher_summary" not in [n.kind for n in queued]
+
+
+async def test_a_replies_and_mentions_only_members_plain_opener_is_never_read(
+    forum_setup,
+):
+    setup = _new_posts_forum(forum_setup)
+    get_blocked_users().load(2, [], directed_only_user_ids=["901"])
+
+    await proactive.on_guild_message(_event(POST, _message(POST, content="sort?")))
+
+    assert setup.run.guild_state_for(GUILD).queue.items == []
+    assert POST not in setup.run.channel_states
+
+
 async def test_a_post_with_its_own_row_does_not_take_the_forums_setting(forum_setup):
     setup = _new_posts_forum(forum_setup)
     setup.service.rows[str(POST)] = True
@@ -1610,7 +1640,7 @@ async def test_an_opted_out_authors_new_post_never_reaches_the_agent(
 ):
     setup = _new_posts_forum(forum_setup)
     blocked = SimpleNamespace(
-        is_blocked=lambda user_id, *_a: str(user_id) == "901", loaded=True
+        is_blocked=lambda user_id, *_a, **_k: str(user_id) == "901", loaded=True
     )
     monkeypatch.setattr(proactive, "get_blocked_users", lambda: blocked)
 
@@ -1868,17 +1898,16 @@ async def test_a_thread_with_no_row_runs_on_its_channels_settings(
     forum_setup, thread, parent
 ):
     setup = forum_setup({parent: True}, addenda={parent: _addendum("be brief")})
-    name = setup.bot.cache.get_thread(thread).name
 
     await proactive.on_guild_message(_event(thread, _message(500)))
     state = setup.run.channel_states[thread]
     await proactive._run_producer(state)
 
     context, store = setup.produced[0]
-    # The thread is its own conversation, under its own title, on the parent's
-    # watch instructions.
+    # The thread is its own conversation, named by its id rather than its
+    # title, on the parent's watch instructions.
     assert context.channel_id == str(thread)
-    assert context.channel_name == name
+    assert context.channel_name == ""
     assert [entry.text for entry in store.entries] == ["be brief"]
 
 
@@ -1971,7 +2000,7 @@ async def test_a_thread_is_admitted_by_the_wake_as_its_own_channel(forum_setup):
     await _wake(setup)
 
     (consumer,) = setup.consumers
-    assert consumer.at_start[str(TEXT_THREAD)] == "side chat (thread in #general)"
+    assert consumer.at_start[str(TEXT_THREAD)] == "thread in #general"
     assert consumer.at_start[str(TEXT)] == "general"
     store = consumer.deps.channel_instruction_store(str(TEXT_THREAD))
     assert store is consumer.deps.channel_instruction_store(str(TEXT))
@@ -1993,9 +2022,7 @@ async def test_a_thread_met_mid_wake_has_its_channels_watch_instructions(forum_s
     await _wake(setup)
 
     deps = setup.consumers[0].deps
-    assert deps.enabled_channels[str(OTHER_TEXT_THREAD)] == (
-        "another chat (thread in #general)"
-    )
+    assert deps.enabled_channels[str(OTHER_TEXT_THREAD)] == "thread in #general"
     store = deps.channel_instruction_store(str(OTHER_TEXT_THREAD))
     assert "be brief" in [entry.text for entry in store.entries]
 
@@ -2048,10 +2075,47 @@ async def test_an_opted_out_authors_thread_title_never_reaches_the_agent(
     await proactive._run_producer(setup.run.channel_states[TEXT_THREAD])
     await _wake(setup)
 
-    label = setup.consumers[0].at_start[str(TEXT_THREAD)]
-    assert "side chat" not in label
-    assert forum_posts.HIDDEN_POST_TITLE in label
-    assert label.endswith("(thread in #general)")
+    assert setup.consumers[0].at_start[str(TEXT_THREAD)] == "thread in #general"
+
+
+@pytest.mark.parametrize(
+    ("thread", "label"),
+    [
+        (TEXT_THREAD, "thread in #general"),
+        (NEWS_THREAD, "thread in #announcements"),
+        (POST, "post in forum #help-forum"),
+    ],
+    ids=["text-thread", "news-thread", "forum-post"],
+)
+def test_a_threads_label_names_its_parent_never_its_title(forum_setup, thread, label):
+    """A thread's title is its owner's words, and the label is kept in the
+    saved watch headings and channel lists after they opt out."""
+    setup = forum_setup({TEXT: True})
+
+    assert proactive._channel_name_for_id(setup.bot, str(thread)) == label
+
+
+def test_a_thread_whose_parent_is_not_cached_is_named_by_its_id(forum_setup):
+    setup = forum_setup({TEXT: True})
+    setup.bot.cache.get_thread(TEXT_THREAD).parent_id = 404
+
+    assert proactive._channel_name_for_id(setup.bot, str(TEXT_THREAD)) == str(
+        TEXT_THREAD
+    )
+
+
+async def test_a_thread_enabled_by_its_own_row_is_listed_without_its_title(
+    forum_setup,
+):
+    setup = forum_setup({TEXT_THREAD: True}, respond_in=(TEXT_THREAD,))
+
+    await proactive.on_guild_message(
+        _event(TEXT_THREAD, _message(501, content="<@999> any ideas?", mentions=(999,)))
+    )
+    await proactive._run_producer(setup.run.channel_states[TEXT_THREAD])
+    await _wake(setup)
+
+    assert setup.consumers[0].at_start == {str(TEXT_THREAD): "thread in #general"}
 
 
 async def test_the_classic_chat_bot_stays_out_of_an_enabled_channels_threads(

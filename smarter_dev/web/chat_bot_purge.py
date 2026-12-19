@@ -57,8 +57,16 @@ from uuid import UUID
 from uuid import uuid4
 
 from pydantic import ValidationError
+from sqlalchemy import Boolean
+from sqlalchemy import DateTime
+from sqlalchemy import Integer
+from sqlalchemy import String
+from sqlalchemy import cast
 from sqlalchemy import delete
+from sqlalchemy import literal_column
+from sqlalchemy import null
 from sqlalchemy import select
+from sqlalchemy import union_all
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -88,6 +96,7 @@ from smarter_dev.web.models import ChatBotBlockedUser
 from smarter_dev.web.models import ChatBotBlockedUsersRevision
 from smarter_dev.web.models import ChatBotOptIn
 from smarter_dev.web.models import ChatBotPurgeRequest
+from smarter_dev.web.models import ChatBotReplyMentionSetting
 from smarter_dev.web.models import ProactiveAgentHistory
 from smarter_dev.web.models import ProactiveChannelSettings
 from smarter_dev.web.models import ProactiveRecipe
@@ -159,6 +168,12 @@ async def add_blocked_user(
     await session.execute(
         delete(ChatBotOptIn).where(ChatBotOptIn.discord_user_id == discord_user_id)
     )
+    # Blocked outright, "replies and mentions only" is moot too.
+    await session.execute(
+        delete(ChatBotReplyMentionSetting).where(
+            ChatBotReplyMentionSetting.discord_user_id == discord_user_id
+        )
+    )
     added = await session.execute(
         insert(ChatBotBlockedUser)
         .values(discord_user_id=discord_user_id, source=source)
@@ -192,25 +207,107 @@ async def bump_block_list_revision(session: AsyncSession) -> int:
     return int(revision)
 
 
-async def read_blocked_users(session: AsyncSession) -> BlockedUsers:
-    # Revision first: if a block commits between the two reads, the list is
-    # newer than its revision (safe) rather than older (a runtime would report
-    # enforcing a revision whose user it is still reading).
-    revision = await block_list_revision(session)
-    user_ids = (await session.scalars(select(ChatBotBlockedUser.discord_user_id))).all()
-    opted_in = (
-        await session.execute(
-            select(ChatBotOptIn.discord_user_id, ChatBotOptIn.read_from)
-        )
-    ).all()
+LEGACY_VISIBILITY_VERSION = 1
+REPLY_MENTION_VISIBILITY_VERSION = 2
+
+
+_REVISION_ROW = "revision"
+_BLOCKED_ROW = "blocked"
+_OPTED_IN_ROW = "opted_in"
+_SETTING_ROW = "setting"
+
+
+def _row_kind(kind: str):
+    return literal_column(f"'{kind}'", String).label("kind")
+
+
+# The block list, the opt-in cutoffs, the settings and the revision in ONE
+# statement, so they come from one snapshot. Read in separate statements
+# under READ COMMITTED, a member on "replies and mentions only" who opts out
+# between two of them is missing from the block list read before the change
+# and from the settings read after it, and would come out unrestricted.
+# The first SELECT carries the column types the rows are read with.
+_BLOCK_LIST_SNAPSHOT = union_all(
+    select(
+        _row_kind(_OPTED_IN_ROW),
+        ChatBotOptIn.discord_user_id.label("user_id"),
+        ChatBotOptIn.read_from.label("moment"),
+        cast(null(), Boolean).label("directed_only"),
+        cast(null(), Integer).label("revision"),
+    ),
+    select(
+        _row_kind(_BLOCKED_ROW),
+        ChatBotBlockedUser.discord_user_id,
+        cast(null(), DateTime(timezone=True)),
+        cast(null(), Boolean),
+        cast(null(), Integer),
+    ),
+    select(
+        _row_kind(_SETTING_ROW),
+        ChatBotReplyMentionSetting.discord_user_id,
+        ChatBotReplyMentionSetting.all_from,
+        ChatBotReplyMentionSetting.replies_and_mentions_only,
+        cast(null(), Integer),
+    ),
+    select(
+        _row_kind(_REVISION_ROW),
+        cast(null(), String),
+        cast(null(), DateTime(timezone=True)),
+        cast(null(), Boolean),
+        ChatBotBlockedUsersRevision.revision,
+    ).where(ChatBotBlockedUsersRevision.id == 1),
+)
+
+
+async def read_blocked_users(
+    session: AsyncSession, *, visibility_version: int = LEGACY_VISIBILITY_VERSION
+) -> BlockedUsers:
+    """The block list as a runtime reads it.
+
+    ``visibility_version=2`` adds the people on "replies and mentions only"
+    and their every-message cutoffs. An older reader cannot tell a mention
+    from an aside, so it gets those people as blocked outright, and for
+    anyone with both cutoffs the later one.
+    """
+    rows = (await session.execute(_BLOCK_LIST_SNAPSHOT)).all()
+    revision = next((row.revision for row in rows if row.kind == _REVISION_ROW), 0)
+    user_ids = [row.user_id for row in rows if row.kind == _BLOCKED_ROW]
+    opted_in = [
+        (row.user_id, row.moment) for row in rows if row.kind == _OPTED_IN_ROW
+    ]
+    settings = [
+        (row.user_id, row.directed_only, row.moment)
+        for row in rows
+        if row.kind == _SETTING_ROW
+    ]
     blocked = set(user_ids)
+    read_from = {
+        user_id: _utc(moment) for user_id, moment in opted_in if user_id not in blocked
+    }
+    directed_only = sorted(
+        user_id for user_id, only, _ in settings if only and user_id not in blocked
+    )
+    all_from = {
+        user_id: _utc(moment)
+        for user_id, only, moment in settings
+        if not only and moment is not None and user_id not in blocked
+    }
+    if visibility_version >= REPLY_MENTION_VISIBILITY_VERSION:
+        return BlockedUsers(
+            revision=revision,
+            user_ids=sorted(user_ids),
+            read_from=read_from,
+            directed_only_user_ids=directed_only,
+            all_from=all_from,
+        )
+    legacy_blocked = blocked | set(directed_only)
     return BlockedUsers(
         revision=revision,
-        user_ids=sorted(user_ids),
+        user_ids=sorted(legacy_blocked),
         read_from={
-            user_id: _utc(read_from)
-            for user_id, read_from in opted_in
-            if user_id not in blocked
+            user_id: max(read_from.get(user_id, moment), all_from.get(user_id, moment))
+            for user_id, moment in {**read_from, **all_from}.items()
+            if user_id not in legacy_blocked
         },
     )
 

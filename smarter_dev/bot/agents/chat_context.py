@@ -38,6 +38,9 @@ from smarter_dev.bot.agents.chat_models import (
     Message,
     MessageAttachment,
 )
+from smarter_dev.bot.privacy.addressed import addressed_to_bot
+from smarter_dev.bot.privacy.addressed import mentions_bot as message_mentions_bot
+from smarter_dev.bot.privacy.addressed import replies_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
 from smarter_dev.bot.services.chat_memory import ChatMemory
@@ -212,14 +215,21 @@ async def _convert(
 
     blocked = get_blocked_users()
     window_ids = {msg.id for msg in raw_messages}
+    window_author_ids = {msg.id: msg.author.id for msg in raw_messages}
     messages: list[Message] = []
+    visible_messages: list[hikari.Message] = []
     for msg in raw_messages:
-        if blocked.is_blocked(msg.author.id, msg.id):
+        if blocked.is_blocked(
+            msg.author.id,
+            msg.id,
+            directed=addressed_to_bot(msg, bot_user_id, window_author_ids),
+        ):
             # Position only: no id, author, time, reply, mentions or files.
             messages.append(
                 Message(message_id="", author_id="", body="", blocked=True)
             )
             continue
+        visible_messages.append(msg)
         body = msg.content or ""
         if bot_user_id is not None and msg.author.id == bot_user_id and not body.strip():
             continue
@@ -229,25 +239,25 @@ async def _convert(
         )
         ref = getattr(msg, "referenced_message", None)
         ref_author = getattr(ref, "author", None) if ref is not None else None
-        if ref_author is not None and blocked.is_blocked(ref_author.id, ref.id):
-            # A reply to a blocked author's message names nothing about it.
+        if ref_author is not None and blocked.is_blocked(
+            ref_author.id,
+            ref.id,
+            directed=addressed_to_bot(ref, bot_user_id, window_author_ids),
+        ):
+            # A reply to a hidden message names nothing about it and carries
+            # none of its files.
             ref = None
             ref_author = None
         reply_to = str(ref.id) if ref else None
         reply_to_author_id = str(ref_author.id) if ref_author else None
-        reply_to_is_self = (
-            bot_user_id is not None
-            and ref_author is not None
-            and ref_author.id == bot_user_id
-        )
+        # The same rule that decided visibility above, so a stored history
+        # read back later keeps exactly the messages addressed to the bot.
+        reply_to_is_self = replies_to_bot(msg, bot_user_id, window_author_ids)
         reactions = [
             (reaction.emoji.name if hasattr(reaction.emoji, "name") else str(reaction.emoji))
             for reaction in (msg.reactions or [])
         ]
-        mentions_bot = bool(
-            bot_user_id is not None
-            and bot_user_id in (msg.user_mentions_ids or [])
-        )
+        mentions_bot = message_mentions_bot(msg, bot_user_id)
         is_self = bot_user_id is not None and msg.author.id == bot_user_id
         messages.append(
             Message(
@@ -269,7 +279,7 @@ async def _convert(
             )
         )
 
-    authors = await _build_authors(bot, guild_id, raw_messages)
+    authors = await _build_authors(bot, guild_id, visible_messages)
     channel = await _build_channel_info(bot, channel_id)
 
     me = Me(
@@ -332,15 +342,12 @@ async def _build_authors(
     guild_id: int,
     messages: list[hikari.Message],
 ) -> list[Author]:
-    """Build Author entries for everyone referenced in ``messages``.
-
-    Blocked authors get no entry: their name, roles and id stay out.
+    """Build Author entries for the authors of ``messages``, the messages the
+    model may read; an author whose messages are all hidden gets no entry, so
+    their name, roles and id stay out.
     """
-    blocked = get_blocked_users()
     seen: dict[int, hikari.User] = {}
     for msg in messages:
-        if blocked.is_blocked(msg.author.id, msg.id):
-            continue
         if msg.author.id not in seen:
             seen[msg.author.id] = msg.author
 
@@ -394,26 +401,55 @@ def reblank_newly_blocked(
     The engine calls this immediately before the model call (#100): someone
     can opt out while a turn is being prepared, and the input was converted
     against the list as it was then. Their messages turn into the same
-    position-only placeholder :func:`_convert` writes, and their author entry
-    goes. Returns True when the activation message's author is now blocked,
-    so the turn must not run at all.
+    position-only placeholder :func:`_convert` writes, and the author entry
+    of anyone who opted out goes. A member on "replies and mentions only"
+    keeps the messages that mention or reply to the bot. Returns True when
+    the activation message is now hidden, so the turn must not run at all.
     """
 
+    def hidden(message: Message) -> bool:
+        return bool(message.author_id) and blocked.is_blocked(
+            message.author_id,
+            message.message_id,
+            directed=message.mentions_bot or message.reply_to_is_self,
+        )
+
+    def without_hidden_reply_target(message: Message) -> Message:
+        target_author = message.reply_to_author_id
+        if not target_author or not blocked.is_blocked(
+            target_author, message.reply_to_message_id
+        ):
+            return message
+        # Whether the replied-to message was addressed to the bot is not
+        # kept, so its files go whenever its author could be hidden.
+        if blocked.is_opted_out(target_author):
+            return message.model_copy(
+                update={
+                    "reply_to_message_id": None,
+                    "reply_to_author_id": None,
+                    "reply_to_attachments": [],
+                }
+            )
+        return message.model_copy(update={"reply_to_attachments": []})
+
+    def reread(message: Message) -> Message:
+        if message.blocked:
+            return message
+        if hidden(message):
+            return Message(message_id="", author_id="", body="", blocked=True)
+        return without_hidden_reply_target(message)
+
     def blank(messages: list[Message]) -> list[Message]:
-        return [
-            Message(message_id="", author_id="", body="", blocked=True)
-            if not m.blocked and m.author_id and blocked.is_blocked(m.author_id, m.message_id)
-            else m
-            for m in messages
-        ]
+        return [reread(m) for m in messages]
 
     agent_input.authors = [
-        a for a in agent_input.authors if not blocked.is_blocked(a.user_id)
+        a for a in agent_input.authors if not blocked.is_opted_out(a.user_id)
     ]
     if isinstance(agent_input, InitialAgentInput):
         trigger = agent_input.activation_message
-        if trigger.blocked or blocked.is_blocked(trigger.author_id, trigger.message_id):
+        if trigger.blocked or hidden(trigger):
             return True
+        agent_input.activation_message = without_hidden_reply_target(trigger)
         agent_input.channel_history = blank(agent_input.channel_history)
         return False
     agent_input.new_messages = blank(agent_input.new_messages)

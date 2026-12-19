@@ -25,6 +25,7 @@ from redis.exceptions import RedisError
 
 from smarter_dev.bot.forum_posts import effective_settings
 from smarter_dev.bot.forum_posts import forum_parents
+from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.services.chat_engine_registry import get_chat_engine_registry
 from smarter_dev.bot.services.chat_memory import get_chat_memory
@@ -356,18 +357,28 @@ async def on_message_create(event: hikari.GuildMessageCreateEvent) -> None:
         return
     if not event.guild_id:
         return
-    # A blocked author engaging the bot gets no response and no model call,
-    # only a short notice that they are opted out (#92). Before the
-    # blocked-users list has loaded everyone counts as blocked, so a cold
+    # An opted-out author engaging the bot gets no response and no model
+    # call, only a short notice that they are opted out (#92). Before the
+    # blocked-users list has loaded everyone counts as opted out, so a cold
     # start answers no one, notice included.
     blocked = get_blocked_users()
-    if blocked.is_blocked(event.message.author.id):
+    if blocked.is_opted_out(event.message.author.id):
         if blocked.loaded:
             await _maybe_send_opted_out_notice(plugin.bot, event)
         return
 
     bot_user = plugin.bot.get_me()
     if not bot_user:
+        return
+
+    # A member on "replies and mentions only" reaches the bot only with a
+    # message addressed to it; anything else is not routed, observed or
+    # auto-answered.
+    if blocked.is_blocked(
+        event.message.author.id,
+        event.message.id,
+        directed=addressed_to_bot(event.message, bot_user.id),
+    ):
         return
 
     # A proactive-enabled channel is the proactive agent's territory: the

@@ -31,6 +31,7 @@ import re
 import uuid
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -59,7 +60,9 @@ from smarter_dev.bot.agents.chat_context import input_author_ids
 from smarter_dev.bot.agents.chat_context import reblank_newly_blocked
 from smarter_dev.bot.agents.chat_input_format import build_agent_call
 from smarter_dev.bot.agents.chat_models import BriefingDecision
+from smarter_dev.bot.agents.chat_models import FollowupAgentInput
 from smarter_dev.bot.agents.chat_models import GuildEventView
+from smarter_dev.bot.agents.chat_models import InitialAgentInput
 from smarter_dev.bot.agents.chat_models import ResponseBody
 from smarter_dev.bot.agents.chat_models import TurnDecision
 from smarter_dev.bot.agents.chat_tool_budget import resolve_tool_token_budget
@@ -76,6 +79,7 @@ from smarter_dev.bot.agents.response_fitting import fit_writer_message
 from smarter_dev.bot.agents.response_fitting import split_for_discord
 from smarter_dev.bot.agents.writer_agent import build_writer_prompt
 from smarter_dev.bot.agents.writer_agent import get_writer_agent
+from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
 from smarter_dev.bot.privacy.gate import blank_model_messages
@@ -515,11 +519,12 @@ class ChannelEngine:
                 self.queue.clear()
             # Messages queued before their author was blocked never turn into
             # model input (and a blocked trigger never starts a turn).
-            drained = [m for m in drained if not _author_blocked(blocked, m)]
+            bot_user_id = _bot_user_id(self.bot)
+            drained = [m for m in drained if not _author_blocked(blocked, m, bot_user_id)]
             if (
                 first_activation
                 and self.activation_message is not None
-                and _author_blocked(blocked, self.activation_message)
+                and _author_blocked(blocked, self.activation_message, bot_user_id)
             ):
                 logger.info(
                     "Chat activation in channel %s dropped: blocked author",
@@ -598,6 +603,9 @@ class ChannelEngine:
             elif drained:
                 error_reply_to = int(drained[-1].id)
 
+            # Whether this turn re-sends the memory blocks (a follow-up after
+            # a compaction); an activation always sends them.
+            reemit_memory = False
             try:
                 if first_activation:
                     trigger = self.activation_message
@@ -827,31 +835,15 @@ class ChannelEngine:
                 override_model_id, override_reasoning
             )
 
-            # The list again, right before anything is persisted or sent to
-            # the model (#100): the checks above ran when the turn started,
-            # and someone may have opted out while it was being prepared.
-            if reblank_newly_blocked(agent_input, get_blocked_users()):
-                logger.info(
-                    "[%s] Chat activation in channel %s dropped: author blocked "
-                    "before the model call",
-                    request_id,
-                    self.channel_id,
-                )
-                return True
-            if not first_activation and all(
-                m.blocked for m in agent_input.new_messages
+            # The list again, right before anything is persisted (#100): the
+            # checks above ran when the turn started, and someone may have
+            # opted out while it was being prepared.
+            if self._turn_dropped_for_newly_blocked(
+                agent_input,
+                first_activation=first_activation,
+                reemit_memory=reemit_memory,
+                request_id=request_id,
             ):
-                # The memory blocks this turn would have re-sent go out on
-                # the next one instead.
-                self._reemit_long_term_memory = (
-                    self._reemit_long_term_memory or reemit_memory
-                )
-                logger.info(
-                    "[%s] Chat turn in channel %s skipped: every new message's "
-                    "author blocked before the model call",
-                    request_id,
-                    self.channel_id,
-                )
                 return True
 
             # Start engagement persistence on the very first turn — gives us
@@ -931,6 +923,18 @@ class ChannelEngine:
             # single-stage and the WRITER in two-stage; the cheap DRAFTER only
             # relays the identity into the brief when asked), so both stages
             # advertise the resolved primary model + reasoning.
+            # And once more with nothing awaited between here and the model
+            # call: the history was read and the input built before the
+            # awaits above, and someone may have changed their choice since.
+            # The history processor repeats this before each later request.
+            history = blank_model_messages(history)
+            if self._turn_dropped_for_newly_blocked(
+                agent_input,
+                first_activation=first_activation,
+                reemit_memory=reemit_memory,
+                request_id=request_id,
+            ):
+                return True
             user_prompt, message_history = build_agent_call(
                 agent_input,
                 history,
@@ -1622,6 +1626,38 @@ class ChannelEngine:
             service = data.get("_services", {}).get("model_override_service")
         return service
 
+    def _turn_dropped_for_newly_blocked(
+        self,
+        agent_input: InitialAgentInput | FollowupAgentInput,
+        *,
+        first_activation: bool,
+        reemit_memory: bool,
+        request_id: str,
+    ) -> bool:
+        """Apply the current list to ``agent_input`` once more; True when the
+        turn must not run: its activation author is now hidden, or every new
+        message on a follow-up is."""
+        if reblank_newly_blocked(agent_input, get_blocked_users()):
+            logger.info(
+                "[%s] Chat activation in channel %s dropped: author blocked "
+                "before the model call",
+                request_id,
+                self.channel_id,
+            )
+            return True
+        if not first_activation and all(m.blocked for m in agent_input.new_messages):
+            # The memory blocks this turn would have re-sent go out on the
+            # next one instead.
+            self._reemit_long_term_memory = self._reemit_long_term_memory or reemit_memory
+            logger.info(
+                "[%s] Chat turn in channel %s skipped: every new message's "
+                "author blocked before the model call",
+                request_id,
+                self.channel_id,
+            )
+            return True
+        return False
+
     def _budget_redis(self) -> Any | None:
         """The bot's shared Redis client used for per-channel token budgets.
 
@@ -2033,10 +2069,12 @@ class ChannelEngine:
         # Grounding is optional context: a blocked author's message is
         # dropped from it entirely.
         blocked = get_blocked_users()
+        bot_user_id = _bot_user_id(self.bot)
+        known_author_ids = {message.id: message.author.id for message in fetched}
         return [
             self._to_gate_message(message)
             for message in fetched
-            if not _author_blocked(blocked, message)
+            if not _author_blocked(blocked, message, bot_user_id, known_author_ids)
         ]
 
     async def _fetch_gate_channel_name(self) -> str | None:
@@ -2418,10 +2456,11 @@ _DIGIT_RUN = re.compile(r"[0-9]{15,22}")
 
 
 def _event_involves_blocked(event: Any, blocked: Any) -> bool:
-    """A guild event whose target or actor is blocked, or whose text holds a
-    blocked id as a digit run."""
+    """A guild event whose target or actor opted out, or whose text holds an
+    opted-out id as a digit run. An event is about a person, not a message
+    they wrote, so "replies and mentions only" does not hide it."""
     for user_id in (event.target_user_id, event.actor_user_id):
-        if user_id and blocked.is_blocked(user_id):
+        if user_id and blocked.is_opted_out(user_id):
             return True
     texts = (
         event.summary,
@@ -2431,18 +2470,35 @@ def _event_involves_blocked(event: Any, blocked: Any) -> bool:
         event.channel_name,
     )
     return any(
-        blocked.is_blocked(run)
+        blocked.is_opted_out(run)
         for text in texts
         if text
         for run in _DIGIT_RUN.findall(text)
     )
 
 
-def _author_blocked(blocked: Any, message: Any) -> bool:
-    """Whether a hikari message's author is on the blocked-users list."""
+def _bot_user_id(bot: Any) -> int | None:
+    """The bot's own user id, or None before the gateway has reported it."""
+    get_me = getattr(bot, "get_me", None)
+    me = get_me() if get_me is not None else None
+    return None if me is None else me.id
+
+
+def _author_blocked(
+    blocked: Any,
+    message: Any,
+    bot_user_id: int | None,
+    known_author_ids: Mapping[int, int] | None = None,
+) -> bool:
+    """Whether a hikari message is hidden from the model: its author opted
+    out, or is on "replies and mentions only" and it is not addressed to the
+    bot (``known_author_ids`` resolves a reply Discord sent without its
+    target)."""
     author = getattr(message, "author", None)
     return author is not None and blocked.is_blocked(
-        getattr(author, "id", None), getattr(message, "id", None)
+        getattr(author, "id", None),
+        getattr(message, "id", None),
+        directed=addressed_to_bot(message, bot_user_id, known_author_ids),
     )
 
 

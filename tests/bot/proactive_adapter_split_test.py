@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from smarter_dev.bot.proactive import adapter
 from smarter_dev.bot.proactive.environment import InstructionStore
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
 from smarter_dev.bot.proactive.notifications import NotificationQueue
 from smarter_dev.bot.proactive.notifications import mode_change_notification
 from smarter_dev.bot.proactive.types import ActivationContext
@@ -252,9 +253,11 @@ async def test_agent_consumer_drains_exact_notifications_and_returns_agent_usage
         built_with.append(
             (notifications, dropped, instruction_stores, enabled_channels)
         )
-        return "rendered brief"
+        return LedgeredText.plain("rendered brief")
 
-    monkeypatch.setattr(adapter, "build_wake_brief", recording_build_wake_brief)
+    monkeypatch.setattr(
+        adapter, "build_ledgered_wake_brief", recording_build_wake_brief
+    )
     runner = _RecordingAgentRunner()
     deps_factory = _RecordingDepsFactory()
     store = InstructionStore(seed="SEED")

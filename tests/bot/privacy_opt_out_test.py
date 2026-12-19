@@ -149,9 +149,11 @@ def _service(state: OptOut | Exception = OptOut(False, None)):
     if isinstance(state, Exception):
         service.get_opt_out = AsyncMock(side_effect=state)
         service.set_opt_out = AsyncMock(side_effect=state)
+        service.set_visibility = AsyncMock(side_effect=state)
     else:
         service.get_opt_out = AsyncMock(return_value=state)
         service.set_opt_out = AsyncMock(return_value=state)
+        service.set_visibility = AsyncMock(return_value=state)
     return service
 
 
@@ -168,13 +170,14 @@ async def test_a_click_by_anyone_but_the_person_shown_changes_nothing(action):
 
     service.get_opt_out.assert_not_awaited()
     service.set_opt_out.assert_not_awaited()
+    service.set_visibility.assert_not_awaited()
     response = event.interaction.create_initial_response
     response.assert_awaited_once()
     assert response.await_args.args[1] == opt_out.NOT_YOURS
     assert response.await_args.kwargs["flags"] == hikari.MessageFlag.EPHEMERAL
 
 
-async def test_open_shows_the_state_with_one_button_to_change_it():
+async def test_open_shows_the_state_with_a_button_for_each_other_choice():
     service = _service(OptOut(False, None))
     event = _click(opt_out.custom_id(opt_out.OPEN, KAI), KAI)
 
@@ -185,33 +188,52 @@ async def test_open_shows_the_state_with_one_button_to_change_it():
     assert first.args[0] == hikari.ResponseType.DEFERRED_MESSAGE_CREATE
     assert first.kwargs["flags"] == hikari.MessageFlag.EPHEMERAL
     edit = event.interaction.edit_initial_response.await_args
-    assert opt_out.NOT_OPTED_OUT in edit.args[0] and opt_out.EXPLANATION in edit.args[0]
-    assert _buttons(edit.kwargs["components"]) == [(f"ai_opt_out:set:{KAI}", "Opt out")]
+    assert opt_out.READS_ALL in edit.args[0] and opt_out.EXPLANATION in edit.args[0]
+    assert _buttons(edit.kwargs["components"]) == [
+        (f"ai_opt_out:replies:{KAI}", "Replies and mentions only"),
+        (f"ai_opt_out:set:{KAI}", "Opt out"),
+    ]
 
 
 @pytest.mark.parametrize(
-    ("action", "opted_out", "state", "button"),
+    ("action", "visibility", "state", "buttons"),
     [
-        (opt_out.SET, True, OptOut(True, "opt_out"), (f"ai_opt_out:clear:{KAI}", "Opt back in")),
-        (opt_out.CLEAR, False, OptOut(False, None), (f"ai_opt_out:set:{KAI}", "Opt out")),
+        (
+            opt_out.SET,
+            "opted_out",
+            OptOut(True, "opt_out", visibility="opted_out"),
+            [
+                (f"ai_opt_out:all:{KAI}", "Read all my messages"),
+                (f"ai_opt_out:replies:{KAI}", "Replies and mentions only"),
+            ],
+        ),
+        (
+            opt_out.CLEAR,
+            "all",
+            OptOut(False, None),
+            [
+                (f"ai_opt_out:replies:{KAI}", "Replies and mentions only"),
+                (f"ai_opt_out:set:{KAI}", "Opt out"),
+            ],
+        ),
     ],
     ids=["opt-out", "opt-back-in"],
 )
 async def test_set_and_clear_change_the_clicking_persons_state(
-    action, opted_out, state, button
+    action, visibility, state, buttons
 ):
     service = _service(state)
     event = _click(opt_out.custom_id(action, KAI), KAI)
 
     await opt_out.handle_interaction(event, service)
 
-    service.set_opt_out.assert_awaited_once_with(str(KAI), opted_out=opted_out)
+    service.set_visibility.assert_awaited_once_with(str(KAI), visibility)
     assert (
         event.interaction.create_initial_response.await_args.args[0]
         == hikari.ResponseType.DEFERRED_MESSAGE_UPDATE
     )
     edit = event.interaction.edit_initial_response.await_args
-    assert _buttons(edit.kwargs["components"]) == [button]
+    assert _buttons(edit.kwargs["components"]) == buttons
 
 
 async def test_an_opt_out_from_a_deletion_says_so_and_offers_no_button():
@@ -259,8 +281,10 @@ async def test_the_service_sends_the_id_in_the_body():
     api = SimpleNamespace(post=AsyncMock(return_value=response), put=AsyncMock(return_value=response))
     service = PrivacyApiService(api)
 
-    assert await service.get_opt_out(str(KAI)) == OptOut(True, "opt_out", revision=1)
-    assert await service.set_opt_out(str(KAI), opted_out=True) == OptOut(True, "opt_out", revision=1)
+    assert await service.get_opt_out(str(KAI)) == OptOut(True, "opt_out", revision=1, visibility="opted_out")
+    assert await service.set_opt_out(str(KAI), opted_out=True) == OptOut(
+        True, "opt_out", revision=1, visibility="opted_out"
+    )
 
     api.post.assert_awaited_once_with(
         "/privacy/opt-out/state", json_data={"discord_user_id": str(KAI)}

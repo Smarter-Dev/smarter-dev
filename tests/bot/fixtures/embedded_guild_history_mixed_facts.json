@@ -1,0 +1,109 @@
+{
+  "guild_id": "333333333333333333",
+  "redis_key": "proactive:guild-history:333333333333333333",
+  "bot_user_id": "999999999999999999",
+  "selective_member_id": "111111111111111111",
+  "other_member_id": "222222222222222222",
+  "channel_id": "444444444444444444",
+  "blocked_list_for_the_check": {
+    "visibility_version": 2,
+    "user_ids": [],
+    "directed_only_user_ids": [
+      "111111111111111111"
+    ]
+  },
+  "messages": [
+    {
+      "id": "1555912300953600010",
+      "channel_id": "444444444444444444",
+      "author_id": "222222222222222222",
+      "content": "nia asks about tokio",
+      "attachments": [],
+      "addressed_to_bot": false,
+      "visible_while_selective": true
+    },
+    {
+      "id": "1555912300953600011",
+      "channel_id": "444444444444444444",
+      "author_id": "999999999999999999",
+      "content": "the bot answers nia",
+      "attachments": [],
+      "addressed_to_bot": false,
+      "visible_while_selective": true
+    },
+    {
+      "id": "1555912300953600012",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "kai aside about the private benchmark",
+      "attachments": [
+        "https://cdn.discordapp.com/attachments/1/2/kai-aside.png"
+      ],
+      "addressed_to_bot": false,
+      "visible_while_selective": false
+    },
+    {
+      "id": "1555912300953600013",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "<@999999999999999999> kai asks the bot with a real mention\nand a second line of the same mention",
+      "attachments": [],
+      "addressed_to_bot": true,
+      "visible_while_selective": true
+    },
+    {
+      "id": "1555912300953600014",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "kai answers the bot without a ping",
+      "attachments": [],
+      "addressed_to_bot": true,
+      "visible_while_selective": true
+    },
+    {
+      "id": "1555912300953600015",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "kai tells nia something private\non a second line nia should keep private",
+      "attachments": [],
+      "addressed_to_bot": false,
+      "visible_while_selective": false
+    },
+    {
+      "id": "1555912300953600016",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "kai types smarter-bot as plain text",
+      "attachments": [],
+      "addressed_to_bot": false,
+      "visible_while_selective": false
+    },
+    {
+      "id": "1555912300953600017",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "@everyone kai pings everyone about lunch",
+      "attachments": [],
+      "addressed_to_bot": false,
+      "visible_while_selective": false
+    },
+    {
+      "id": "1555912300953600018",
+      "channel_id": "444444444444444444",
+      "author_id": "111111111111111111",
+      "content": "kai plain follow-up after the mention",
+      "attachments": [],
+      "addressed_to_bot": false,
+      "visible_while_selective": false
+    },
+    {
+      "id": "1555912300953600019",
+      "channel_id": "444444444444444444",
+      "author_id": "222222222222222222",
+      "content": "<@999999999999999999> what did kai say?",
+      "attachments": [],
+      "addressed_to_bot": true,
+      "visible_while_selective": true
+    }
+  ]
+}

@@ -9,7 +9,13 @@ writers ask this gate before persisting anything about or from a person.
 
 The gate reads the block list from the database, so it is never stale, and
 answers exactly as the bot's :class:`BlockedUsersCache` does, opt-in cutoffs
-included. Opting out deletes nothing already held.
+and "replies and mentions only" included. Opting out deletes nothing already
+held.
+
+Two kinds of check. Hiding a person (their id and name in other text) follows
+a full opt-out or deletion only. Hiding messages also covers "replies and
+mentions only": a writer with no evidence that a message was addressed to the
+bot asks :meth:`OptOutGate.refuses`, which refuses such a member too.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from smarter_dev.bot.privacy.blocked_users import BlockedUsersCache
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
 from smarter_dev.shared.member_tags import referenced_members
 from smarter_dev.shared.privacy_purge import BLOCKED_PLACEHOLDER
+from smarter_dev.web.chat_bot_purge import REPLY_MENTION_VISIBILITY_VERSION
 from smarter_dev.web.chat_bot_purge import read_blocked_users
 
 __all__ = ["BLOCKED_PLACEHOLDER", "OptOutGate", "load_gate"]
@@ -33,12 +40,21 @@ class OptOutGate:
     def __init__(self, blocked: BlockedUsersCache) -> None:
         self._blocked = blocked
 
-    def is_blocked(self, user_id: Any, message_id: Any = None) -> bool:
-        return self._blocked.is_blocked(user_id, message_id)
+    def is_blocked(
+        self, user_id: Any, message_id: Any = None, *, directed: bool = False
+    ) -> bool:
+        """Whether this person's message (or messages) must not be kept;
+        ``directed`` is evidence it was addressed to the bot."""
+        return self._blocked.is_blocked(user_id, message_id, directed=directed)
+
+    def is_opted_out(self, user_id: Any) -> bool:
+        """Whether this person is hidden as a person (opted out or deleted)."""
+        return self._blocked.is_opted_out(user_id)
 
     def refuses(self, *user_ids: Any) -> bool:
         """True when a write about or from any of ``user_ids`` must not
-        happen. ``None`` or empty ids are ignored."""
+        happen. With no message to check, a member on "replies and mentions
+        only" is refused too. ``None`` or empty ids are ignored."""
         return any(u not in (None, "") and self._blocked.is_blocked(u) for u in user_ids)
 
     def redact(self, text: str) -> str:
@@ -68,7 +84,7 @@ class OptOutGate:
         return {
             ref.username.casefold()
             for ref in referenced_members(*texts)
-            if ref.user_id and ref.username and self.is_blocked(ref.user_id)
+            if ref.user_id and ref.username and self.is_opted_out(ref.user_id)
         }
 
     def scrub(self, value: Any) -> Any:
@@ -116,7 +132,15 @@ class OptOutGate:
 
 async def load_gate(session: AsyncSession) -> OptOutGate:
     """The gate over the block list as it is in the database now."""
-    listing = await read_blocked_users(session)
+    listing = await read_blocked_users(
+        session, visibility_version=REPLY_MENTION_VISIBILITY_VERSION
+    )
     cache = BlockedUsersCache()
-    cache.load(listing.revision, listing.user_ids, listing.read_from)
+    cache.load(
+        listing.revision,
+        listing.user_ids,
+        listing.read_from,
+        directed_only_user_ids=listing.directed_only_user_ids,
+        all_from=listing.all_from,
+    )
     return OptOutGate(cache)

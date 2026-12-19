@@ -232,9 +232,15 @@ def _line(author: str, text: str, message_id: str = "5") -> str:
     return f"[2026-10-07 22:57Z] [id={message_id}] A·u{author[:2]} (uid={author}): {text}"
 
 
-async def test_proactive_history_is_written_with_the_opted_out_member_blanked(
+async def test_proactive_history_without_a_ledger_is_withheld_whole_while_a_member_is_opted_out(
     kai_opted_out,
 ):
+    """Nothing stored says where kai's message ends, so no line of it is kept.
+
+    "kai's second line" and "nia's second line" look the same: a line-by-line
+    read cannot tell which author a continuation belongs to. The proactive
+    plugin rebuilds such a history from Discord first (``history_recheck``).
+    """
     from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
 
     store = ProactiveHistoryStore(fakeredis.aioredis.FakeRedis())
@@ -251,13 +257,7 @@ async def test_proactive_history_is_written_with_the_opted_out_member_blanked(
     await store.write_guild(42, history)
     stored = (await store.read_guild(42))[0].parts[0].content
 
-    assert stored == "\n".join(
-        [
-            BLOCKED_PLACEHOLDER,
-            _line(NIA, "nia answers @[blocked user]", "6"),
-            "nia's second line",
-        ]
-    )
+    assert stored == BLOCKED_PLACEHOLDER
     # Control: nobody on the list, the history is stored as it was.
     get_blocked_users().load(2, [])
     await store.write_guild(42, history)
