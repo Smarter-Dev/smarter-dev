@@ -170,6 +170,10 @@ class LedgeredText:
     def message_ids(self) -> set[str]:
         return {facts.message_id for segment in self.segments for facts in segment.messages}
 
+    def message_facts(self) -> tuple[MessageFacts, ...]:
+        """Every message the text was written from, in order."""
+        return tuple(facts for segment in self.segments for facts in segment.messages)
+
     def __add__(self, other: LedgeredText) -> LedgeredText:
         """The two texts on consecutive lines."""
         return LedgeredText(

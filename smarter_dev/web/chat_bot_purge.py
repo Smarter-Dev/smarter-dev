@@ -57,8 +57,16 @@ from uuid import UUID
 from uuid import uuid4
 
 from pydantic import ValidationError
+from sqlalchemy import Boolean
+from sqlalchemy import DateTime
+from sqlalchemy import Integer
+from sqlalchemy import String
+from sqlalchemy import cast
 from sqlalchemy import delete
+from sqlalchemy import literal_column
+from sqlalchemy import null
 from sqlalchemy import select
+from sqlalchemy import union_all
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -203,6 +211,54 @@ LEGACY_VISIBILITY_VERSION = 1
 REPLY_MENTION_VISIBILITY_VERSION = 2
 
 
+_REVISION_ROW = "revision"
+_BLOCKED_ROW = "blocked"
+_OPTED_IN_ROW = "opted_in"
+_SETTING_ROW = "setting"
+
+
+def _row_kind(kind: str):
+    return literal_column(f"'{kind}'", String).label("kind")
+
+
+# The block list, the opt-in cutoffs, the settings and the revision in ONE
+# statement, so they come from one snapshot. Read in separate statements
+# under READ COMMITTED, a member on "replies and mentions only" who opts out
+# between two of them is missing from the block list read before the change
+# and from the settings read after it, and would come out unrestricted.
+# The first SELECT carries the column types the rows are read with.
+_BLOCK_LIST_SNAPSHOT = union_all(
+    select(
+        _row_kind(_OPTED_IN_ROW),
+        ChatBotOptIn.discord_user_id.label("user_id"),
+        ChatBotOptIn.read_from.label("moment"),
+        cast(null(), Boolean).label("directed_only"),
+        cast(null(), Integer).label("revision"),
+    ),
+    select(
+        _row_kind(_BLOCKED_ROW),
+        ChatBotBlockedUser.discord_user_id,
+        cast(null(), DateTime(timezone=True)),
+        cast(null(), Boolean),
+        cast(null(), Integer),
+    ),
+    select(
+        _row_kind(_SETTING_ROW),
+        ChatBotReplyMentionSetting.discord_user_id,
+        ChatBotReplyMentionSetting.all_from,
+        ChatBotReplyMentionSetting.replies_and_mentions_only,
+        cast(null(), Integer),
+    ),
+    select(
+        _row_kind(_REVISION_ROW),
+        cast(null(), String),
+        cast(null(), DateTime(timezone=True)),
+        cast(null(), Boolean),
+        ChatBotBlockedUsersRevision.revision,
+    ).where(ChatBotBlockedUsersRevision.id == 1),
+)
+
+
 async def read_blocked_users(
     session: AsyncSession, *, visibility_version: int = LEGACY_VISIBILITY_VERSION
 ) -> BlockedUsers:
@@ -213,25 +269,17 @@ async def read_blocked_users(
     from an aside, so it gets those people as blocked outright, and for
     anyone with both cutoffs the later one.
     """
-    # Revision first: if a block commits between the two reads, the list is
-    # newer than its revision (safe) rather than older (a runtime would report
-    # enforcing a revision whose user it is still reading).
-    revision = await block_list_revision(session)
-    user_ids = (await session.scalars(select(ChatBotBlockedUser.discord_user_id))).all()
-    opted_in = (
-        await session.execute(
-            select(ChatBotOptIn.discord_user_id, ChatBotOptIn.read_from)
-        )
-    ).all()
-    settings = (
-        await session.execute(
-            select(
-                ChatBotReplyMentionSetting.discord_user_id,
-                ChatBotReplyMentionSetting.replies_and_mentions_only,
-                ChatBotReplyMentionSetting.all_from,
-            )
-        )
-    ).all()
+    rows = (await session.execute(_BLOCK_LIST_SNAPSHOT)).all()
+    revision = next((row.revision for row in rows if row.kind == _REVISION_ROW), 0)
+    user_ids = [row.user_id for row in rows if row.kind == _BLOCKED_ROW]
+    opted_in = [
+        (row.user_id, row.moment) for row in rows if row.kind == _OPTED_IN_ROW
+    ]
+    settings = [
+        (row.user_id, row.directed_only, row.moment)
+        for row in rows
+        if row.kind == _SETTING_ROW
+    ]
     blocked = set(user_ids)
     read_from = {
         user_id: _utc(moment) for user_id, moment in opted_in if user_id not in blocked

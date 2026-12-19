@@ -60,7 +60,9 @@ from smarter_dev.bot.agents.chat_context import input_author_ids
 from smarter_dev.bot.agents.chat_context import reblank_newly_blocked
 from smarter_dev.bot.agents.chat_input_format import build_agent_call
 from smarter_dev.bot.agents.chat_models import BriefingDecision
+from smarter_dev.bot.agents.chat_models import FollowupAgentInput
 from smarter_dev.bot.agents.chat_models import GuildEventView
+from smarter_dev.bot.agents.chat_models import InitialAgentInput
 from smarter_dev.bot.agents.chat_models import ResponseBody
 from smarter_dev.bot.agents.chat_models import TurnDecision
 from smarter_dev.bot.agents.chat_tool_budget import resolve_tool_token_budget
@@ -601,6 +603,9 @@ class ChannelEngine:
             elif drained:
                 error_reply_to = int(drained[-1].id)
 
+            # Whether this turn re-sends the memory blocks (a follow-up after
+            # a compaction); an activation always sends them.
+            reemit_memory = False
             try:
                 if first_activation:
                     trigger = self.activation_message
@@ -830,31 +835,15 @@ class ChannelEngine:
                 override_model_id, override_reasoning
             )
 
-            # The list again, right before anything is persisted or sent to
-            # the model (#100): the checks above ran when the turn started,
-            # and someone may have opted out while it was being prepared.
-            if reblank_newly_blocked(agent_input, get_blocked_users()):
-                logger.info(
-                    "[%s] Chat activation in channel %s dropped: author blocked "
-                    "before the model call",
-                    request_id,
-                    self.channel_id,
-                )
-                return True
-            if not first_activation and all(
-                m.blocked for m in agent_input.new_messages
+            # The list again, right before anything is persisted (#100): the
+            # checks above ran when the turn started, and someone may have
+            # opted out while it was being prepared.
+            if self._turn_dropped_for_newly_blocked(
+                agent_input,
+                first_activation=first_activation,
+                reemit_memory=reemit_memory,
+                request_id=request_id,
             ):
-                # The memory blocks this turn would have re-sent go out on
-                # the next one instead.
-                self._reemit_long_term_memory = (
-                    self._reemit_long_term_memory or reemit_memory
-                )
-                logger.info(
-                    "[%s] Chat turn in channel %s skipped: every new message's "
-                    "author blocked before the model call",
-                    request_id,
-                    self.channel_id,
-                )
                 return True
 
             # Start engagement persistence on the very first turn — gives us
@@ -934,6 +923,18 @@ class ChannelEngine:
             # single-stage and the WRITER in two-stage; the cheap DRAFTER only
             # relays the identity into the brief when asked), so both stages
             # advertise the resolved primary model + reasoning.
+            # And once more with nothing awaited between here and the model
+            # call: the history was read and the input built before the
+            # awaits above, and someone may have changed their choice since.
+            # The history processor repeats this before each later request.
+            history = blank_model_messages(history)
+            if self._turn_dropped_for_newly_blocked(
+                agent_input,
+                first_activation=first_activation,
+                reemit_memory=reemit_memory,
+                request_id=request_id,
+            ):
+                return True
             user_prompt, message_history = build_agent_call(
                 agent_input,
                 history,
@@ -1624,6 +1625,38 @@ class ChannelEngine:
         if service is None:
             service = data.get("_services", {}).get("model_override_service")
         return service
+
+    def _turn_dropped_for_newly_blocked(
+        self,
+        agent_input: InitialAgentInput | FollowupAgentInput,
+        *,
+        first_activation: bool,
+        reemit_memory: bool,
+        request_id: str,
+    ) -> bool:
+        """Apply the current list to ``agent_input`` once more; True when the
+        turn must not run: its activation author is now hidden, or every new
+        message on a follow-up is."""
+        if reblank_newly_blocked(agent_input, get_blocked_users()):
+            logger.info(
+                "[%s] Chat activation in channel %s dropped: author blocked "
+                "before the model call",
+                request_id,
+                self.channel_id,
+            )
+            return True
+        if not first_activation and all(m.blocked for m in agent_input.new_messages):
+            # The memory blocks this turn would have re-sent go out on the
+            # next one instead.
+            self._reemit_long_term_memory = self._reemit_long_term_memory or reemit_memory
+            logger.info(
+                "[%s] Chat turn in channel %s skipped: every new message's "
+                "author blocked before the model call",
+                request_id,
+                self.channel_id,
+            )
+            return True
+        return False
 
     def _budget_redis(self) -> Any | None:
         """The bot's shared Redis client used for per-channel token budgets.

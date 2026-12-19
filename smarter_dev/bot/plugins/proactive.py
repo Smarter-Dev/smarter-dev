@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import logging
 import os
 import socket
@@ -84,6 +85,7 @@ from smarter_dev.bot.proactive.contracts import NotificationEnvelope
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
+from smarter_dev.bot.proactive.history_recheck import rechecked_through_discord
 from smarter_dev.bot.proactive.history_store import HistoryUnreadable
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
 from smarter_dev.bot.proactive.history_store import oldest_verbatim_at
@@ -1095,6 +1097,23 @@ async def _fetch_history(
     return fetched
 
 
+async def _fetch_current_message(
+    bot, bot_user_id: str, channel_id: str, message_id: str
+) -> ChannelMessage | None:
+    """One message as Discord holds it now; None when Discord no longer has
+    it or cannot be asked (the caller keeps it withheld)."""
+    try:
+        message = await bot.rest.fetch_message(int(channel_id), int(message_id))
+    except hikari.HikariError as error:
+        logger.info(
+            "proactive history recheck could not fetch a message channel=%s (%s)",
+            channel_id,
+            type(error).__name__,
+        )
+        return None
+    return channel_message_from_hikari(message, bot_user_id or None)
+
+
 def _bot_user_id(bot) -> str | None:
     """The bot's own user id, or None before Discord has sent it (then no
     message counts as addressed to the bot)."""
@@ -1579,7 +1598,15 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             runner.history = []
     # Kept before someone opted out (or loaded wakes ago): they leave only
     # the placeholder for this wake, and in what the wake writes back (#100).
+    # A channel read stored without a usable ledger is first written again
+    # from Discord, so a member's mentions and replies to the bot survive.
     if runner is not None and runner.history:
+        if get_blocked_users().has_restrictions:
+            runner.history = await rechecked_through_discord(
+                runner.history,
+                functools.partial(_fetch_current_message, run.bot, bot_user_id),
+                bot_user_id=bot_user_id,
+            )
         runner.history = blank_proactive_messages(runner.history)
 
     brief_preamble = ""
@@ -1632,10 +1659,11 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
         )
         return confirmation
 
-    async def drain_notifications() -> str | LedgeredText:
+    async def drain_notifications() -> LedgeredText:
         items, dropped = state.queue.drain()
         if not items:
-            return "No new notifications."
+            # Ledgered so it still reads while a member is restricted.
+            return LedgeredText.plain("No new notifications.")
         for channel_id in dict.fromkeys(item.channel_id for item in items):
             await admit_post(channel_id)
         # Checked as read, not as queued, by the list held now.

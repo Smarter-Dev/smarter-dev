@@ -319,7 +319,10 @@ async def test_a_full_opt_out_hides_every_message_and_the_member_id():
     assert NIA_WORDS in text
 
 
-async def test_a_tool_return_without_a_ledger_is_read_the_strict_way():
+async def test_a_tool_return_without_a_ledger_is_withheld_whole_without_discord():
+    """With no ledger and no Discord recheck, nothing in the read can be traced
+    to a message, so all of it is withheld; nia's lines come back only through
+    the plugin's Discord recheck (``privacy_embedded_recheck_test``)."""
     history = await _wake_with_tools(HISTORY_CALL)
     legacy = [
         replace(
@@ -337,9 +340,8 @@ async def test_a_tool_return_without_a_ledger_is_read_the_strict_way():
 
     text = _member_text(_stored_and_read(legacy))
 
-    for words in (*KEPT_WORDS, *HIDDEN_WORDS):
+    for words in (*KEPT_WORDS, *HIDDEN_WORDS, NIA_WORDS):
         assert words not in text
-    assert NIA_WORDS in text
 
 
 async def test_a_ledger_that_does_not_match_its_text_is_dropped_and_read_strictly():

@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from pydantic_ai.messages import ModelResponse
@@ -26,15 +27,22 @@ from pydantic_ai.messages import TextPart
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.models.function import FunctionModel
 
+from smarter_dev.bot.agents import chat_agent
 from smarter_dev.bot.agents import chat_context
 from smarter_dev.bot.agents.chat_input_format import build_agent_call
+from smarter_dev.bot.agents.chat_models import MessageScore
+from smarter_dev.bot.agents.chat_models import ResponseBody
+from smarter_dev.bot.agents.chat_models import TurnDecision
 from smarter_dev.bot.plugins import mention
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import first_snowflake
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.gate import blank_chat_text
 from smarter_dev.bot.privacy.gate import blank_model_messages
+from smarter_dev.bot.services import chat_engine
+from smarter_dev.bot.services.chat_engine import ChannelEngine
 from smarter_dev.bot.services.chat_engine import _author_blocked
+from smarter_dev.bot.services.chat_engine import _QueuedMessage
 from smarter_dev.shared.privacy_purge import BLOCKED_PLACEHOLDER
 
 KAI = 111111111111111111
@@ -377,6 +385,48 @@ def test_a_reply_to_a_hidden_message_loses_its_files_but_keeps_its_words():
     assert 'reply-to-username="kai"' in blanked
 
 
+BOT_ON_KAI_OLD = "the bot comments on the old note from kai"
+# The bot's own reply to kai's old note, outside the window: the renderer
+# carries the note's file on the bot's message, which has no author user-id.
+BOT_REPLY_TO_KAI_OLD = _message(9, BOT_USER, BOT_ON_KAI_OLD, reply_to=KAI_OLD)
+
+
+async def _history_with_the_bots_reply_to_kais_old_file() -> list:
+    agent_input = await chat_context.build_initial_input(
+        bot=_fake_bot([BOT_REPLY_TO_KAI_OLD, *WINDOW]),
+        channel_id=CHANNEL,
+        guild_id=GUILD,
+        memory=_Memory(),
+        trigger_message=NIA_TRIGGER,
+    )
+    prompt, history = build_agent_call(agent_input, [])
+    result = await Agent(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("ok")]))).run(
+        prompt, message_history=history
+    )
+    return result.all_messages()
+
+
+@pytest.mark.parametrize(
+    "narrow", [_kai_selective, _kai_opted_out], ids=["selective", "opted-out"]
+)
+async def test_the_bots_own_reply_loses_the_hidden_parents_file_after_a_switch(narrow):
+    history = await _history_with_the_bots_reply_to_kais_old_file()
+    [bot_reply] = [
+        part.content
+        for message in history
+        for part in message.parts
+        if BOT_ON_KAI_OLD in str(getattr(part, "content", ""))
+    ]
+    assert 'self="true"' in bot_reply and KAI_OLD_FILE in bot_reply
+
+    narrow()
+    reloaded = ModelMessagesTypeAdapter.dump_json(_stored_round_trip(history)).decode()
+
+    assert BOT_ON_KAI_OLD in reloaded
+    assert "kai-old.png" not in reloaded
+    assert KAI_OLD_FILE not in reloaded
+
+
 # -- queued turns ------------------------------------------------------------------
 
 
@@ -457,3 +507,135 @@ async def test_an_opted_out_member_still_gets_the_notice(routing):
 
     routing.activate.assert_not_awaited()
     routing.notice.assert_awaited_once()
+
+
+# -- a follow-up turn whose history was loaded before kai switched ------------
+
+NIA_FOLLOW_UP = _message(20, NIA_USER, f"<@{BOT}> and what else did kai say?", mentions=(BOT,))
+
+
+def _turn_decision() -> TurnDecision:
+    return TurnDecision(
+        rankings=[MessageScore(message_id=str(NIA_FOLLOW_UP.id), score=10, reasoning="direct")],
+        response_language="english",
+        response=ResponseBody(target_message_id=str(NIA_FOLLOW_UP.id), message="ok"),
+        topic="t",
+        notes="n",
+        continue_watching=True,
+    )
+
+
+def _follow_up_engine(history: list, pause) -> tuple[ChannelEngine, MagicMock, MagicMock]:
+    """A classic chat engine on a follow-up turn from nia. ``history`` is
+    what the store returns (checked as read, while kai allows every
+    message); ``pause`` runs while the turn resolves its model, after the
+    history was loaded."""
+    stored = MagicMock()
+    stored.read_history_versioned = AsyncMock(return_value=(history, b"loaded"))
+    stored.write_history = AsyncMock()
+    stored.write_topic = AsyncMock()
+    stored.write_notes = AsyncMock()
+    stored.clear_notes = AsyncMock()
+    stored.reset_idle_counter = AsyncMock()
+    agent = MagicMock()
+    agent.model = SimpleNamespace(model_name="test-model")
+    agent.run = AsyncMock(
+        return_value=SimpleNamespace(
+            output=_turn_decision(),
+            usage=SimpleNamespace(input_tokens=0, output_tokens=0, requests=1, model="test-model"),
+            all_messages=lambda: [],
+            new_messages=lambda: [],
+        )
+    )
+    bot = _fake_bot([*WINDOW, NIA_FOLLOW_UP])
+    override_service = MagicMock()
+    override_service.get_override_or_last_known = AsyncMock(return_value=None)
+    bot.d = {"model_override_service": override_service, "chat_memory_redis": FakeRedis()}
+
+    async def on_deactivate(channel_id: int) -> None:
+        return None
+
+    engine = ChannelEngine(bot=bot, channel_id=CHANNEL, guild_id=GUILD, on_deactivate=on_deactivate)
+    engine.queue.append(_QueuedMessage(message=NIA_FOLLOW_UP, enqueued_at=datetime.now(UTC)))
+
+    async def resolve_default_while_paused(redis) -> tuple[None, None]:
+        pause()
+        return None, None
+
+    engine._resolve_temporary_default = resolve_default_while_paused
+    engine._drain_guild_events = AsyncMock(return_value=[])
+    return engine, stored, agent
+
+
+async def test_a_follow_up_reads_its_loaded_history_by_the_choice_kai_holds_at_the_model_call(
+    monkeypatch,
+):
+    history = await _history_after_one_turn()
+    assert all(words in ModelMessagesTypeAdapter.dump_json(history).decode() for words in HIDDEN_WORDS)
+    engine, stored, agent = _follow_up_engine(history, _kai_selective)
+
+    async def build_followup_input(**kwargs):
+        return await chat_context.build_followup_input(
+            bot=kwargs["bot"],
+            channel_id=CHANNEL,
+            guild_id=GUILD,
+            queued=kwargs["queued"],
+            memory=_Memory(),
+        )
+
+    monkeypatch.setattr(chat_engine, "get_chat_memory", lambda: stored)
+    monkeypatch.setattr(chat_engine, "build_followup_input", build_followup_input)
+    monkeypatch.setattr(chat_engine, "get_chat_agent", lambda *args: agent)
+    monkeypatch.setattr(chat_engine, "add_usage", AsyncMock())
+    monkeypatch.setattr(chat_engine, "persist_turn", AsyncMock())
+
+    await engine._run_once(first_activation=False)
+
+    [run] = agent.run.await_args_list
+    request = ModelMessagesTypeAdapter.dump_json(run.kwargs["message_history"]).decode()
+    received = f"{request}\n{run.kwargs['user_prompt']}"
+    _assert_only_directed(received)
+    assert "and what else did kai say?" in received
+
+
+class _SecondRequestSeen(Exception):
+    """Ends the run once the second model request has been captured."""
+
+
+@pytest.mark.parametrize("get_agent", [chat_agent.get_chat_agent, chat_agent.get_worker_agent],
+                         ids=["chat", "worker"])
+async def test_a_switch_between_two_model_requests_of_one_turn_reaches_the_second(
+    monkeypatch, get_agent
+):
+    """kai switches while the model works on its first answer; the run's
+    next request reads the history by kai's new choice."""
+    history = await _history_after_one_turn()
+    requests: list[str] = []
+
+    def respond(messages, info: AgentInfo) -> ModelResponse:
+        requests.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+        if len(requests) == 1:
+            _kai_selective()
+            # Not a valid answer: the agent asks the model again.
+            return ModelResponse(parts=[TextPart("thinking it over")])
+        raise _SecondRequestSeen
+
+    monkeypatch.setattr(chat_agent, "build_agent_model", lambda model_id: FunctionModel(respond))
+    monkeypatch.setattr(chat_agent, "_chat_agents", {})
+    monkeypatch.setattr(chat_agent, "_worker_agents", {})
+    agent = get_agent("privacy-test-model")
+    nia_turn = await chat_context.build_followup_input(
+        bot=_fake_bot([*WINDOW, NIA_FOLLOW_UP]),
+        channel_id=CHANNEL,
+        guild_id=GUILD,
+        queued=[NIA_FOLLOW_UP],
+        memory=_Memory(),
+    )
+    prompt, message_history = build_agent_call(nia_turn, history)
+
+    with pytest.raises(_SecondRequestSeen):
+        await agent.run(prompt, message_history=message_history, deps=MagicMock())
+
+    first, second = requests
+    assert all(words in first for words in HIDDEN_WORDS)
+    _assert_only_directed(second)

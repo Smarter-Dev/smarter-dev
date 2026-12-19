@@ -76,12 +76,14 @@ def redact(text: str) -> str:
 
 # One rendered chat message (``chat_input_format._render_message``): the open
 # tag on a line of its own, an XML-escaped body (it cannot hold a literal
-# "\n</message>"), the close tag on a line of its own. " user-id" with its
-# space, so "reply-to-user-id" on the bot's own message is not its author.
+# "\n</message>"), the close tag on a line of its own. Every message is
+# matched, the bot's own (``self="true"``, no author id) included: a reply
+# carries files from the message it answers whoever wrote it.
 _CHAT_MESSAGE = re.compile(
-    r'^<message\b[^>\n]*? user-id="(?P<uid>[0-9]{1,22})"[^>\n]*>\n.*?\n</message>$',
-    re.MULTILINE | re.DOTALL,
+    r"^<message\b[^>\n]*>\n.*?\n</message>$", re.MULTILINE | re.DOTALL
 )
+# " user-id" with its space, so "reply-to-user-id" is not read as the author.
+_AUTHOR = re.compile(r' user-id="(?P<uid>[0-9]{1,22})"')
 _MESSAGE_ID = re.compile(r' id="(?P<id>[0-9]{1,22})"')
 _REPLY_TO = re.compile(r' reply-to="(?P<id>[0-9]{1,22})"')
 _REPLY_TO_USER = re.compile(r' reply-to-user-id="(?P<uid>[0-9]{1,22})"')
@@ -115,8 +117,9 @@ def blank_chat_text(text: str, blocked: BlockedUsersCache | None = None) -> str:
 
     def message(match: re.Match[str]) -> str:
         open_tag, _, rest = match[0].partition("\n")
-        if blocked.is_blocked(
-            match["uid"],
+        author = _attribute(_AUTHOR, open_tag, "uid")
+        if author is not None and blocked.is_blocked(
+            author,
             _attribute(_MESSAGE_ID, open_tag, "id"),
             directed=_ADDRESSED_TO_BOT.search(open_tag) is not None,
         ):
@@ -254,9 +257,13 @@ def checked_ledgered_text(
     return checked
 
 
-# Unledgered proactive parts that are summaries of members' messages, not
-# transcript lines: nothing in them names the messages they came from.
-_SUMMARY_TOOLS = frozenset({"skim_messages", "read_notifications"})
+# Tools whose returns are built from members' messages. Stored without a
+# ledger that describes them, nothing says which message a line came from or
+# where one message ends: a continuation line can look like another author's
+# line, and a summary or quote names no source at all.
+MEMBER_MESSAGE_TOOLS = frozenset(
+    {"channel_history", "lookup_message", "skim_messages", "read_notifications"}
+)
 
 
 def _without_ledger(metadata: Any) -> Any:
@@ -269,16 +276,16 @@ def _without_ledger(metadata: Any) -> Any:
 
 
 def _unledgered_member_text(
-    content: Any, blocked: BlockedUsersCache, *, summary: bool
+    content: Any, blocked: BlockedUsersCache, *, from_members: bool
 ) -> Any:
-    """A member-bearing part stored without a ledger, read the strict way.
+    """A part stored without a ledger that describes it, read the strict way.
 
-    Transcript lines from a member on "replies and mentions only" are hidden
-    (nothing stored says they were addressed to the bot). A summary or a
-    brief cannot be checked line by line, so it is withheld whole while any
-    member holds that choice.
+    A part built from members' messages (a channel tool's transcript, a
+    skim, a notification read, a wake brief) is withheld whole while any
+    member's messages may be hidden: its lines cannot be checked one message
+    at a time. Anything else has blocked authors' transcript lines blanked.
     """
-    if summary and blocked.has_selective_members:
+    if from_members and blocked.has_restrictions:
         return BLOCKED_PLACEHOLDER
     return _blank_content(content, lambda text: blank_transcript_text(text, blocked))
 
@@ -323,7 +330,9 @@ def _checked_request(message: ModelRequest, blocked: BlockedUsersCache) -> Model
                 replace(
                     part,
                     content=_unledgered_member_text(
-                        part.content, blocked, summary=part.tool_name in _SUMMARY_TOOLS
+                        part.content,
+                        blocked,
+                        from_members=part.tool_name in MEMBER_MESSAGE_TOOLS,
                     ),
                     metadata=_without_ledger(part.metadata),
                 )
@@ -333,7 +342,7 @@ def _checked_request(message: ModelRequest, blocked: BlockedUsersCache) -> Model
             replace(
                 part,
                 content=_unledgered_member_text(
-                    part.content, blocked, summary=not _is_memory_note(part)
+                    part.content, blocked, from_members=not _is_memory_note(part)
                 ),
             )
         )
@@ -362,7 +371,8 @@ def blank_proactive_messages(
     list allows, so a member on "replies and mentions only" keeps their
     mentions and replies to the bot, and loses the rest as one placeholder
     line each. A part stored without one is read the strict way
-    (:func:`_unledgered_member_text`). The agent's replies have blocked ids
+    (:func:`_unledgered_member_text`); the proactive plugin first rebuilds
+    what it can from Discord (``proactive.history_recheck``). The agent's replies have blocked ids
     redacted. Used before a history is written and when it is read back.
     """
     blocked = blocked or get_blocked_users()

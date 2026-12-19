@@ -1202,7 +1202,7 @@ async def test_drain_notifications_renders_new_arrivals_mid_wake(wake_setup):
 
     assert "[#general]" in drained[0].text
     assert "did you see this?" in drained[0].text
-    assert drained[1] == "No new notifications."
+    assert drained[1].text == "No new notifications."
 
 
 # --- memory injection --------------------------------------------------------
