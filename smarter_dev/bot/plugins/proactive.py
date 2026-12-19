@@ -53,14 +53,13 @@ from smarter_dev.bot.agents.response_fitting import SUMMARIZE_THRESHOLD
 from smarter_dev.bot.agents.response_fitting import fit_writer_message
 from smarter_dev.bot.agents.response_fitting import split_for_discord
 from smarter_dev.bot.forum_posts import EffectiveSettings
-from smarter_dev.bot.forum_posts import cached_post_info
+from smarter_dev.bot.forum_posts import cached_thread_label
 from smarter_dev.bot.forum_posts import effective_settings
 from smarter_dev.bot.forum_posts import forum_parents
 from smarter_dev.bot.forum_posts import forum_post_label
 from smarter_dev.bot.forum_posts import new_post_preamble
 from smarter_dev.bot.forum_posts import post_info
 from smarter_dev.bot.forum_posts import thread_label
-from smarter_dev.bot.forum_posts import thread_title
 from smarter_dev.bot.plugins.admin_gate import is_admin
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
@@ -80,6 +79,8 @@ from smarter_dev.bot.proactive.agent import fold_whole_history
 from smarter_dev.bot.proactive.agent import is_summary_only
 from smarter_dev.bot.proactive.agent import leading_note_pair
 from smarter_dev.bot.proactive.agent import self_compaction_summary
+from smarter_dev.bot.proactive.channel_labels import saved_channel_ids
+from smarter_dev.bot.proactive.channel_labels import with_current_channel_labels
 from smarter_dev.bot.proactive.contracts import ControlCommand
 from smarter_dev.bot.proactive.contracts import NotificationEnvelope
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
@@ -580,15 +581,14 @@ class GuildAgentState:
 
 
 def _channel_name_for_id(bot, channel_id: str) -> str:
+    """How the agent sees a channel among its channels: a channel's own
+    name; a thread (a forum's posts among them) by its parent, never its
+    title (``forum_posts.thread_label``); the id when the cache has
+    neither."""
     channel = bot.cache.get_guild_channel(int(channel_id))
-    if channel is None:
-        # Threads (a forum's posts among them) are cached apart, and their
-        # names are their authors' words.
-        get_thread = getattr(bot.cache, "get_thread", None)
-        thread = get_thread(int(channel_id)) if get_thread is not None else None
-        if thread is not None:
-            return thread_title(thread, channel_id)
-    return getattr(channel, "name", None) or channel_id
+    if channel is not None:
+        return getattr(channel, "name", None) or channel_id
+    return cached_thread_label(bot, channel_id) or channel_id
 
 
 async def _effective_settings(
@@ -1182,6 +1182,31 @@ class _GuildOnDiscord:
             raise DiscordUnavailable(type(error).__name__) from error
 
 
+def _history_with_current_channel_labels(
+    bot, history: list[ModelMessage]
+) -> list[ModelMessage]:
+    """``history`` with each saved watch heading and channel list naming
+    its channel as the bot does now (``proactive.channel_labels``): a label
+    saved with a thread's title loses it, whoever owns it and whatever they
+    chose."""
+    labels = {
+        channel_id: _channel_name_for_id(bot, channel_id)
+        for channel_id in saved_channel_ids(history)
+    }
+    return with_current_channel_labels(history, labels)
+
+
+async def _history_read_now(
+    bot, guild_id: str, history: list[ModelMessage]
+) -> list[ModelMessage]:
+    """``history`` as a wake or an idle fold may read it: channel labels as
+    the bot gives them now, then each part checked against the list held
+    now (rebuilt from Discord first where it has no usable ledger)."""
+    relabelled = _history_with_current_channel_labels(bot, history)
+    rechecked = await _history_rechecked_through_discord(bot, guild_id, relabelled)
+    return blank_proactive_messages(rechecked)
+
+
 async def _history_rechecked_through_discord(
     bot, guild_id: str, history: list[ModelMessage]
 ) -> list[ModelMessage]:
@@ -1618,7 +1643,7 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
     # counts as a parent.
     text_parent_names = dict(enabled_channels)
 
-    async def admit_post(channel_id: str, *, describe: bool = False) -> None:
+    async def admit_post(channel_id: str) -> None:
         """Let the agent act in a thread of an enabled forum or text channel,
         as its own channel. Its arrival cached its parent; its own row is
         read again here, past the settings cache, since /proactive off in
@@ -1644,15 +1669,10 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             # A row of its own wins: on, it is an enabled row already
             # listed; off, the post stays out.
             return
-        info = (
-            await post_info(parents, channel_id, forum_id)
-            if describe
-            else cached_post_info(run.bot, channel_id, forum_id)
-        )
         enabled_channels[channel_id] = (
-            forum_post_label(info, names[forum_id])
+            forum_post_label(names[forum_id])
             if known.is_forum
-            else thread_label(info, names[forum_id])
+            else thread_label(names[forum_id])
         )
         instruction_stores[channel_id] = instruction_stores[forum_id]
 
@@ -1661,7 +1681,7 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
     # drain, which admits what it takes.
     wake_items, wake_dropped = state.queue.drain()
     for channel_id in dict.fromkeys(item.channel_id for item in wake_items):
-        await admit_post(channel_id, describe=True)
+        await admit_post(channel_id)
     if not enabled_channels:
         # Only forums are on and nothing queued is from one of their posts.
         return
@@ -1691,11 +1711,11 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
     # A part stored without a usable ledger is first written again from
     # Discord, so a member's mentions and replies to the bot survive; also
     # while nobody has a rule, as a member may switch before the next check.
+    # A saved channel label is read as the bot gives it now.
     if runner is not None and runner.history:
-        runner.history = await _history_rechecked_through_discord(
+        runner.history = await _history_read_now(
             run.bot, state.guild_id, runner.history
         )
-        runner.history = blank_proactive_messages(runner.history)
 
     brief_preamble = ""
     now = time.monotonic()
@@ -2421,10 +2441,7 @@ async def _compact_idle_guild(
                 return "written since"
         # The summarising model never reads someone who opted out (#100).
         # What Discord confirms is rebuilt first, as on a wake.
-        history = await _history_rechecked_through_discord(
-            run.bot, guild_id, history
-        )
-        history = blank_proactive_messages(history)
+        history = await _history_read_now(run.bot, guild_id, history)
         if is_summary_only(history):
             await store.forget_idle(guild_id)
             await store.set_age(guild_id, None)

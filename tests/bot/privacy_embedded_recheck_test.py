@@ -28,6 +28,8 @@ from pydantic_ai.messages import ModelRequest
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.messages import SystemPromptPart
 from pydantic_ai.messages import TextPart
+from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.messages import UserPromptPart
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.models.function import FunctionModel
@@ -53,6 +55,7 @@ from tests.bot.notification_format_variants import (
     OWNER_RESTRICTED_TITLE_MALFORMED_LEDGER,
 )
 from tests.bot.notification_format_variants import OWNER_RESTRICTED_TITLE_MISSING_LEDGER
+from tests.bot.notification_format_variants import OWNER_TITLED_SAVED_LABELS
 from tests.bot.notification_format_variants import PREVIEW_SECOND_LINE
 from tests.bot.notification_format_variants import THREAD_TITLE
 from tests.bot.privacy_reply_mention_proactive_test import BOT
@@ -342,6 +345,55 @@ def _bot(discord: _Discord, redis) -> SimpleNamespace:
 # -- one embedded wake over a saved history -----------------------------------
 
 
+def _answers_quietly(messages, info: AgentInfo) -> ModelResponse:
+    return ModelResponse(parts=[TextPart("quiet")])
+
+
+async def _one_wake(
+    monkeypatch,
+    *,
+    saved: str | None,
+    bot: SimpleNamespace,
+    queued: list,
+    respond=_answers_quietly,
+) -> SimpleNamespace:
+    """One wake of the embedded agent over ``saved`` (None: no history yet)
+    with ``queued`` waiting; what the model received and what the wake wrote
+    back."""
+    redis = bot.d["chat_memory_redis"]
+    if saved is not None:
+        await redis.set(HISTORY_KEY, saved)
+    run = proactive.ProactiveRuntime(bot, start_consumers=False)
+    run._agent_model_id = "test-agent"
+    monkeypatch.setattr(proactive, "runtime", run)
+    monkeypatch.setattr(run, "skim", lambda: SimpleNamespace())
+    monkeypatch.setattr(proactive, "_schedule_producer", lambda state: None)
+    model_inputs: list[str] = []
+
+    def recorded(messages, info: AgentInfo) -> ModelResponse:
+        model_inputs.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+        return respond(messages, info)
+
+    runner = KimiAgentRunner(
+        agent=build_kimi_agent(FunctionModel(recorded), system_prompt="be helpful"),
+        summarize=AsyncMock(return_value="note"),
+    )
+    run.agent_runner_for = lambda state: runner
+    state = run.guild_state_for(int(GUILD))
+    for notification in queued:
+        state.queue.push(notification)
+
+    await proactive._consume_guild_once(state)
+
+    written = await redis.get(HISTORY_KEY)
+    return SimpleNamespace(
+        model_input="\n".join(model_inputs),
+        saved=written.decode(),
+        # Both, decoded the way a reader sees them (no JSON escapes).
+        text=_decoded("\n".join(model_inputs)) + "\n" + _decoded(written.decode()),
+    )
+
+
 @pytest.fixture
 def embedded_wake(monkeypatch):
     """``await embedded_wake(saved, discord)`` runs one wake of the embedded
@@ -350,39 +402,15 @@ def embedded_wake(monkeypatch):
     monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "z-ai/glm-5.3-flash")
 
     async def wake(saved: str, discord: _Discord) -> SimpleNamespace:
-        redis = fakeredis.aioredis.FakeRedis()
-        await redis.set(HISTORY_KEY, saved)
-        run = proactive.ProactiveRuntime(_bot(discord, redis), start_consumers=False)
-        run._agent_model_id = "test-agent"
-        monkeypatch.setattr(proactive, "runtime", run)
-        monkeypatch.setattr(run, "skim", lambda: SimpleNamespace())
-        monkeypatch.setattr(proactive, "_schedule_producer", lambda state: None)
-        model_inputs: list[str] = []
-
-        def respond(messages, info: AgentInfo) -> ModelResponse:
-            model_inputs.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
-            return ModelResponse(parts=[TextPart("quiet")])
-
-        runner = KimiAgentRunner(
-            agent=build_kimi_agent(FunctionModel(respond), system_prompt="be helpful"),
-            summarize=AsyncMock(return_value="note"),
-        )
-        run.agent_runner_for = lambda state: runner
-        state = run.guild_state_for(int(GUILD))
-        state.queue.push(
-            mention_notification(
-                NIA_TRIGGER, channel_id=CHANNEL, channel_name="general"
-            )
-        )
-
-        await proactive._consume_guild_once(state)
-
-        written = await redis.get(HISTORY_KEY)
-        return SimpleNamespace(
-            model_input="\n".join(model_inputs),
-            saved=written.decode(),
-            # Both, decoded the way a reader sees them (no JSON escapes).
-            text=_decoded("\n".join(model_inputs)) + "\n" + _decoded(written.decode()),
+        return await _one_wake(
+            monkeypatch,
+            saved=saved,
+            bot=_bot(discord, fakeredis.aioredis.FakeRedis()),
+            queued=[
+                mention_notification(
+                    NIA_TRIGGER, channel_id=CHANNEL, channel_name="general"
+                )
+            ],
         )
 
     return wake
@@ -1004,6 +1032,272 @@ async def test_a_mention_saved_from_a_thread_today_never_carries_its_title(
     _assert_kais_words_kept_without_the_title(seen, reloaded)
 
 
+# -- a whole wake in ola's thread ---------------------------------------------
+# The thread is ola's: she titled it. kai mentions the bot and replies to it
+# there. The agent lists its channels, so the thread's label is in the watch
+# heading and in the list_channels result, and both are saved. Then only
+# ola's choice changes.
+
+PARENT = "888888888888888888"
+DIRECT_ROW = "thread-row"
+INHERITED = "inherited-from-parent"
+THREAD_LABEL = "thread in #general"
+
+
+def _ola_thread() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=int(CHANNEL),
+        name=THREAD_TITLE,
+        owner_id=int(OLA),
+        parent_id=int(PARENT),
+        guild_id=int(GUILD),
+        type=hikari.ChannelType.GUILD_PUBLIC_THREAD,
+    )
+
+
+def _parent_channel() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=int(PARENT),
+        name="general",
+        guild_id=int(GUILD),
+        type=hikari.ChannelType.GUILD_TEXT,
+    )
+
+
+class _ThreadSettings:
+    """``enabled_by`` DIRECT_ROW: the thread has its own row, on.
+    INHERITED: only its parent has a row, so the wake admits the thread."""
+
+    def __init__(self, enabled_by: str):
+        self.enabled_by = enabled_by
+
+    async def get_settings(self, guild_id, channel_id, **kwargs):
+        if str(channel_id) == CHANNEL and self.enabled_by == INHERITED:
+            return ProactiveChannelSettings(
+                guild_id=GUILD,
+                channel_id=CHANNEL,
+                enabled=False,
+                watch_addendum="",
+                exists=False,
+            )
+        return ProactiveChannelSettings(
+            guild_id=GUILD, channel_id=str(channel_id), enabled=True, watch_addendum=""
+        )
+
+    async def list_enabled_channels(self, guild_id):
+        row = CHANNEL if self.enabled_by == DIRECT_ROW else PARENT
+        return [EnabledProactiveChannel(channel_id=row, watch_addendum="")]
+
+    async def set_watch_addendum(self, guild_id, channel_id, addendum):
+        return None
+
+    async def record_wake_usage(self, *args, **kwargs):
+        return None
+
+
+async def _thread_bot(enabled_by: str, *, thread_cached: bool = True):
+    """The bot with ``CHANNEL`` as ola's thread of #general. Not cached:
+    nobody can say whose thread it is or what it is called."""
+    bot = _bot(_Discord(), fakeredis.aioredis.FakeRedis())
+    thread = _ola_thread()
+    parent = _parent_channel()
+    bot.d["proactive_settings_service"] = _ThreadSettings(enabled_by)
+    bot.cache.get_guild_channel = lambda channel_id: (
+        parent if int(channel_id) == int(PARENT) else None
+    )
+    bot.cache.get_thread = lambda channel_id: (
+        thread if thread_cached and int(channel_id) == int(CHANNEL) else None
+    )
+    if enabled_by == INHERITED:
+        # The thread's messages arriving looked up its parent.
+        await proactive.forum_parents(bot).parent_for(CHANNEL)
+    return bot
+
+
+def _lists_its_channels_then_answers(messages, info: AgentInfo) -> ModelResponse:
+    asked = any(
+        isinstance(part, ToolReturnPart) and part.tool_name == "list_channels"
+        for part in messages[-1].parts
+    )
+    if asked:
+        return ModelResponse(parts=[TextPart("quiet")])
+    return ModelResponse(parts=[ToolCallPart("list_channels", {})])
+
+
+def _kais_mention_and_reply_in_the_thread(bot) -> list:
+    state = proactive.ChannelProducerState(guild_id=GUILD, channel_id=CHANNEL)
+    return [
+        proactive._engagement_notification(
+            bot, state, _discord_message(message), message, BOT
+        )
+        for message in (KAI_MENTION_MESSAGE, KAI_NO_PING_MESSAGE)
+    ]
+
+
+def _nia_asks_in_the_thread() -> list:
+    return [mention_notification(NIA_TRIGGER, channel_id=CHANNEL, channel_name="")]
+
+
+@pytest.fixture
+def thread_wake(monkeypatch):
+    """``await thread_wake(saved, bot, queued)``: one wake in ola's thread
+    in which the agent calls list_channels."""
+    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "z-ai/glm-5.3-flash")
+
+    async def wake(saved: str | None, bot, queued: list) -> SimpleNamespace:
+        return await _one_wake(
+            monkeypatch,
+            saved=saved,
+            bot=bot,
+            queued=queued,
+            respond=_lists_its_channels_then_answers,
+        )
+
+    return wake
+
+
+async def _saved_while_ola_allows_her_title(thread_wake, enabled_by: str):
+    bot = await _thread_bot(enabled_by)
+    return await thread_wake(None, bot, _kais_mention_and_reply_in_the_thread(bot))
+
+
+def _with_the_title_in_the_saved_labels(saved: str) -> str:
+    """``saved`` as an earlier version of the bot saved it: the thread's
+    title in its watch heading and in the list_channels result."""
+    old_label = f"{THREAD_TITLE} (thread in #general)"
+    older = saved.replace(
+        f"WATCH INSTRUCTIONS FOR #{THREAD_LABEL} (channel_id={CHANNEL})",
+        f"WATCH INSTRUCTIONS FOR #{old_label} (channel_id={CHANNEL})",
+    ).replace(f"{CHANNEL} — #{THREAD_LABEL}", f"{CHANNEL} — #{old_label}")
+    assert older.count(THREAD_TITLE) >= 2
+    return older
+
+
+def _assert_the_labels_are_read_and_saved_without_the_title(seen) -> None:
+    for words in KEPT_WORDS:
+        assert words in seen.model_input
+        assert words in seen.saved
+    assert THREAD_TITLE not in seen.text
+
+
+ENABLED_BY = [DIRECT_ROW, INHERITED]
+
+
+@pytest.mark.parametrize("enabled_by", ENABLED_BY)
+async def test_a_whole_wake_in_a_thread_saves_its_label_without_the_title(
+    thread_wake, enabled_by
+):
+    seen = await _saved_while_ola_allows_her_title(thread_wake, enabled_by)
+
+    model_input = _decoded(seen.model_input)
+    assert f"WATCH INSTRUCTIONS FOR #{THREAD_LABEL} (channel_id={CHANNEL}):" in (
+        model_input
+    )
+    assert f"- {CHANNEL} — #{THREAD_LABEL}" in model_input
+    _assert_the_labels_are_read_and_saved_without_the_title(seen)
+
+
+@pytest.mark.parametrize("enabled_by", ENABLED_BY)
+async def test_after_ola_opts_out_the_reloaded_wake_has_kais_words_and_no_title(
+    thread_wake, enabled_by
+):
+    first = await _saved_while_ola_allows_her_title(thread_wake, enabled_by)
+    _ola_opts_out()
+
+    reloaded = await thread_wake(
+        first.saved, await _thread_bot(enabled_by), _nia_asks_in_the_thread()
+    )
+
+    _assert_the_labels_are_read_and_saved_without_the_title(reloaded)
+
+
+@pytest.mark.parametrize("enabled_by", ENABLED_BY)
+async def test_a_title_saved_by_an_earlier_version_is_gone_after_ola_opts_out(
+    thread_wake, enabled_by
+):
+    first = await _saved_while_ola_allows_her_title(thread_wake, enabled_by)
+    _ola_opts_out()
+
+    reloaded = await thread_wake(
+        _with_the_title_in_the_saved_labels(first.saved),
+        await _thread_bot(enabled_by),
+        _nia_asks_in_the_thread(),
+    )
+
+    _assert_the_labels_are_read_and_saved_without_the_title(reloaded)
+
+
+@pytest.mark.parametrize("enabled_by", ENABLED_BY)
+async def test_a_title_saved_earlier_is_gone_when_ola_opts_out_during_the_wake(
+    thread_wake, monkeypatch, enabled_by
+):
+    """ola still allows every message when the history is read, and opts
+    out while the memory block loads, before the model is called."""
+    first = await _saved_while_ola_allows_her_title(thread_wake, enabled_by)
+
+    async def memory_while_ola_opts_out(run, guild_id) -> str:
+        _ola_opts_out()
+        return ""
+
+    monkeypatch.setattr(proactive, "load_memory_block", memory_while_ola_opts_out)
+    reloaded = await thread_wake(
+        _with_the_title_in_the_saved_labels(first.saved),
+        await _thread_bot(enabled_by),
+        _nia_asks_in_the_thread(),
+    )
+
+    _assert_the_labels_are_read_and_saved_without_the_title(reloaded)
+
+
+async def test_a_saved_title_whose_owner_nobody_can_name_is_not_read_or_saved(
+    thread_wake,
+):
+    """The thread is gone from the bot's cache: nobody can say whose title
+    the saved label carries, so it is replaced by the thread's id, while
+    nobody has opted out."""
+    first = await _saved_while_ola_allows_her_title(thread_wake, DIRECT_ROW)
+
+    reloaded = await thread_wake(
+        _with_the_title_in_the_saved_labels(first.saved),
+        await _thread_bot(DIRECT_ROW, thread_cached=False),
+        _nia_asks_in_the_thread(),
+    )
+
+    _assert_the_labels_are_read_and_saved_without_the_title(reloaded)
+    model_input = _decoded(reloaded.model_input)
+    assert f"WATCH INSTRUCTIONS FOR #{CHANNEL} (channel_id={CHANNEL}):" in model_input
+    assert f"- {CHANNEL} — #{CHANNEL}" in model_input
+
+
+def _nobody_opts_out() -> None:
+    get_blocked_users().load(2, [])
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [_ola_opts_out, _nobody_opts_out],
+    ids=["ola-opted-out", "nobody-opted-out"],
+)
+async def test_the_shared_sample_with_saved_title_labels_is_read_without_them(
+    embedded_wake, choice
+):
+    """The worker's copy of this case: a valid ledger, ola's title in the
+    saved watch heading and list_channels result."""
+    saved = OWNER_TITLED_SAVED_LABELS.read_text()
+    assert saved.count(THREAD_TITLE) == 2
+    choice()
+
+    seen = await embedded_wake(saved, _Discord())
+
+    for words in KEPT_WORDS:
+        assert words in seen.model_input
+        assert words in seen.saved
+    assert THREAD_TITLE not in seen.text
+    model_input = _decoded(seen.model_input)
+    assert f"WATCH INSTRUCTIONS FOR #general (channel_id={CHANNEL}):" in model_input
+    assert f"- {CHANNEL} — #general" in model_input
+
+
 # -- the idle fold ------------------------------------------------------------
 
 
@@ -1086,3 +1380,21 @@ async def test_the_idle_fold_reads_nothing_from_kai_after_an_opt_out_or_before_a
 
     _assert_nothing_from_kai_before_the_cutoff(summarised)
     assert BRIEF_SUMMARY not in summarised
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [_ola_opts_out, _nobody_opts_out],
+    ids=["ola-opted-out", "nobody-opted-out"],
+)
+async def test_the_idle_fold_reads_saved_title_labels_without_the_title(
+    idle_fold, choice
+):
+    choice()
+
+    summarised = await idle_fold(OWNER_TITLED_SAVED_LABELS.read_text(), _Discord())
+
+    for words in KEPT_WORDS:
+        assert words in summarised
+    assert THREAD_TITLE not in summarised
+    assert f"- {CHANNEL} — #general" in summarised

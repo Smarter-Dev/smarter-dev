@@ -18,6 +18,10 @@ notification headers changed. The shared samples stay as they are.
 - ``owner_restricted_title_*``: kai's mention and no-ping reply sit in a
   thread whose title ola wrote; ola opts out, kai does not. Saved without a
   ledger and with a malformed one.
+- ``owner_titled_saved_labels``: the shared sample with its ledger, as an
+  earlier bot saved it in ola's thread: her title in the watch heading and
+  in a ``list_channels`` result. Each read names the channel as the bot
+  does now, so the title is never read, whoever has opted out.
 
 Regenerate the committed files with::
 
@@ -56,6 +60,10 @@ OWNER_RESTRICTED_TITLE_MISSING_LEDGER = (
 OWNER_RESTRICTED_TITLE_MALFORMED_LEDGER = (
     FIXTURES / "embedded_guild_history_owner_restricted_title_malformed_ledger.json"
 )
+OWNER_TITLED_SAVED_LABELS = (
+    FIXTURES / "embedded_guild_history_owner_titled_saved_labels.json"
+)
+OLD_THREAD_LABEL = f"{THREAD_TITLE} (thread in #general)"
 VARIANT_FACTS = FIXTURES / "embedded_guild_history_variants_facts.json"
 
 
@@ -102,6 +110,45 @@ def bracketed_thread_label(saved: str) -> str:
 def owner_titled_thread(saved: str) -> str:
     return with_text_replaced(
         saved, NAMED_HEADER, f"[#{THREAD_TITLE}] [channel_id={CHANNEL}] "
+    )
+
+
+def owner_titled_saved_labels(saved: str) -> str:
+    """``saved`` with the agent's first step a ``list_channels`` call, and
+    the thread's old label (ola's title) in the watch heading and the
+    channel list."""
+    messages = json.loads(saved)
+    first_call, first_return = messages[1], messages[2]
+    list_call = {
+        **first_call,
+        "parts": [
+            {
+                **first_call["parts"][0],
+                "tool_name": "list_channels",
+                "args": {},
+                "tool_call_id": "call-list",
+            }
+        ],
+    }
+    list_return = {
+        **first_return,
+        "parts": [
+            {
+                **first_return["parts"][0],
+                "tool_name": "list_channels",
+                "content": (
+                    "Channels you are enabled in (channel_id — name):\n"
+                    f"- {CHANNEL} — #{OLD_THREAD_LABEL}"
+                ),
+                "tool_call_id": "call-list",
+            }
+        ],
+    }
+    with_list = json.dumps([messages[0], list_call, list_return, *messages[1:]])
+    return with_text_replaced(
+        with_list,
+        f"WATCH INSTRUCTIONS FOR #general (channel_id={CHANNEL}):",
+        f"WATCH INSTRUCTIONS FOR #{OLD_THREAD_LABEL} (channel_id={CHANNEL}):",
     )
 
 
@@ -167,6 +214,32 @@ def variants() -> dict[str, tuple[Callable[[], str], dict]]:
                     "visibility_version": 2,
                     "user_ids": [OLA],
                     "directed_only_user_ids": [],
+                },
+                "never_read": [THREAD_TITLE],
+            },
+        ),
+        OWNER_TITLED_SAVED_LABELS.name: (
+            lambda: owner_titled_saved_labels(saved),
+            {
+                "from": SAVED.name,
+                "ledger": "valid; the heading is in the closing segment, "
+                "which names no message",
+                "saved_labels": {
+                    "watch_heading": (
+                        f"WATCH INSTRUCTIONS FOR #{OLD_THREAD_LABEL} "
+                        f"(channel_id={CHANNEL}):"
+                    ),
+                    "list_channels_line": f"- {CHANNEL} — #{OLD_THREAD_LABEL}",
+                },
+                "title_author_id": OLA,
+                "read_as": {
+                    "watch_heading": (
+                        f"WATCH INSTRUCTIONS FOR #<current label or {CHANNEL}> "
+                        f"(channel_id={CHANNEL}):"
+                    ),
+                    "list_channels_line": (
+                        f"- {CHANNEL} — #<current label or {CHANNEL}>"
+                    ),
                 },
                 "never_read": [THREAD_TITLE],
             },

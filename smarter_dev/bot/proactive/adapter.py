@@ -9,6 +9,8 @@ from smarter_dev.bot.privacy.gate import checked_ledgered_text
 from smarter_dev.bot.proactive.agent import AgentDeps
 from smarter_dev.bot.proactive.agent import KimiAgentRunner
 from smarter_dev.bot.proactive.agent import ToolBudget
+from smarter_dev.bot.proactive.channel_labels import WATCH_INSTRUCTIONS_TITLE
+from smarter_dev.bot.proactive.channel_labels import watch_instructions_heading
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.environment import WakeActions
@@ -110,13 +112,10 @@ def render_channel_instructions(
     instruction_stores: dict[str, InstructionStore],
     enabled_channels: dict[str, str],
 ) -> str:
-    sections = ["YOUR WATCH INSTRUCTIONS BY CHANNEL:"]
+    sections = [WATCH_INSTRUCTIONS_TITLE]
     for channel_id, channel_name in enabled_channels.items():
-        label = channel_name or channel_id
         store = instruction_stores.get(channel_id)
-        sections.append(
-            f"WATCH INSTRUCTIONS FOR #{label} (channel_id={channel_id}):"
-        )
+        sections.append(watch_instructions_heading(channel_id, channel_name))
         if store is None or not store.entries:
             sections.append("- none set")
             continue

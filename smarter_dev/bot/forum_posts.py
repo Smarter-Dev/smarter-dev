@@ -287,33 +287,6 @@ class ForumPostInfo:
     tag_names: tuple[str, ...]
 
 
-def _cached_channel(bot, channel_id: str):
-    cache = getattr(bot, "cache", None)
-    if cache is None:
-        return None
-    get_thread = getattr(cache, "get_thread", None)
-    channel = get_thread(int(channel_id)) if get_thread is not None else None
-    return channel or cache.get_guild_channel(int(channel_id))
-
-
-def cached_post_info(bot, post_id: str, forum_id: str) -> ForumPostInfo:
-    """Title and tags from the bot's cache alone; never calls Discord."""
-    post = _cached_channel(bot, post_id)
-    forum = _cached_channel(bot, forum_id)
-    title = thread_title(post, post_id)
-    tag_names = {
-        str(tag.id): tag.name for tag in getattr(forum, "available_tags", None) or ()
-    }
-    return ForumPostInfo(
-        title=title,
-        tag_names=tuple(
-            tag_names[str(tag_id)]
-            for tag_id in getattr(post, "applied_tag_ids", None) or ()
-            if str(tag_id) in tag_names
-        ),
-    )
-
-
 async def post_info(
     parents: ForumParents, post_id: str, forum_id: str
 ) -> ForumPostInfo:
@@ -344,17 +317,34 @@ async def post_info(
     )
 
 
-def forum_post_label(info: ForumPostInfo, forum_name: str) -> str:
-    """How the agent sees a post among its channels."""
-    tags = f"; tags: {', '.join(info.tag_names)}" if info.tag_names else ""
-    return f"{info.title} (post in forum #{forum_name}{tags})"
+def forum_post_label(forum_name: str) -> str:
+    """How the agent sees a post among its channels: by its forum. Never by
+    its title or tags, which are its author's: the label is kept in saved
+    watch headings and channel lists after they opt out."""
+    return f"post in forum #{forum_name}"
 
 
-def thread_label(info: ForumPostInfo, parent_name: str) -> str:
+def thread_label(parent_name: str) -> str:
     """How the agent sees a thread of a text or announcement channel among
-    its channels. The title is the thread's, hidden when its author opted
-    out, like a forum post's."""
-    return f"{info.title} (thread in #{parent_name})"
+    its channels: by its channel, never its title, as for a forum's post."""
+    return f"thread in #{parent_name}"
+
+
+def cached_thread_label(bot, thread_id: str) -> str | None:
+    """A thread's label from the bot's cache alone; None when the thread
+    or its parent is not cached."""
+    get_thread = getattr(bot.cache, "get_thread", None)
+    thread = get_thread(int(thread_id)) if get_thread is not None else None
+    parent_id = getattr(thread, "parent_id", None)
+    if parent_id is None:
+        return None
+    parent = bot.cache.get_guild_channel(int(parent_id))
+    parent_name = getattr(parent, "name", None)
+    if not parent_name:
+        return None
+    if _channel_type(parent) in FORUM_CHANNEL_TYPES:
+        return forum_post_label(parent_name)
+    return thread_label(parent_name)
 
 
 def new_post_preamble(info: ForumPostInfo) -> str:

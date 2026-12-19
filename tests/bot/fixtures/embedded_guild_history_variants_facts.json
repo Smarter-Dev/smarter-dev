@@ -57,5 +57,21 @@
     "never_read": [
       "ola's private benchmark plans"
     ]
+  },
+  "embedded_guild_history_owner_titled_saved_labels.json": {
+    "from": "embedded_guild_history_mixed.json",
+    "ledger": "valid; the heading is in the closing segment, which names no message",
+    "saved_labels": {
+      "watch_heading": "WATCH INSTRUCTIONS FOR #ola's private benchmark plans (thread in #general) (channel_id=444444444444444444):",
+      "list_channels_line": "- 444444444444444444 \u2014 #ola's private benchmark plans (thread in #general)"
+    },
+    "title_author_id": "555555555555555555",
+    "read_as": {
+      "watch_heading": "WATCH INSTRUCTIONS FOR #<current label or 444444444444444444> (channel_id=444444444444444444):",
+      "list_channels_line": "- 444444444444444444 \u2014 #<current label or 444444444444444444>"
+    },
+    "never_read": [
+      "ola's private benchmark plans"
+    ]
   }
 }

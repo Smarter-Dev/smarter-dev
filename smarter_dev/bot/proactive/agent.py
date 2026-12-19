@@ -40,6 +40,8 @@ from smarter_dev.bot.privacy.attribution import proactive_history_attributed
 from smarter_dev.bot.privacy.gate import MEMBER_MESSAGE_TOOLS
 from smarter_dev.bot.privacy.gate import blank_proactive_messages
 from smarter_dev.bot.privacy.gate import checked_ledgered_text
+from smarter_dev.bot.proactive.channel_labels import CHANNEL_LIST_TITLE
+from smarter_dev.bot.proactive.channel_labels import channel_list_line
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.environment import WakeActions
@@ -306,10 +308,10 @@ def render_channel_list(enabled_channels: dict[str, str]) -> str:
     if not enabled_channels:
         return "You are not enabled in any channels."
     lines = "\n".join(
-        f"- {channel_id} — #{channel_name}"
+        channel_list_line(channel_id, channel_name)
         for channel_id, channel_name in enabled_channels.items()
     )
-    return f"Channels you are enabled in (channel_id — name):\n{lines}"
+    return f"{CHANNEL_LIST_TITLE}\n{lines}"
 
 
 def build_agent_system_prompt(

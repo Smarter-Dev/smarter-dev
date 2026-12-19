@@ -54,6 +54,7 @@ from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.messages import UserPromptPart
 
 from smarter_dev.bot.privacy.attribution import MEMORY_NOTE_PREFIX
+from smarter_dev.bot.proactive.channel_labels import WATCH_INSTRUCTIONS_TITLE
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.message_privacy import LEDGER_KEY
 from smarter_dev.bot.proactive.message_privacy import LedgeredText
@@ -138,7 +139,6 @@ _REPLY_METADATA = re.compile(
 )
 _METADATA_BY_KIND = {"mention": _MENTION_METADATA, "reply_to_bot": _REPLY_METADATA}
 _SENDER = re.compile(r"\(username [^,\n]*, id ([0-9]{1,22})")
-_WATCH_INSTRUCTIONS_HEADING = "YOUR WATCH INSTRUCTIONS BY CHANNEL:"
 # The lines a notification list opens with, written from no message.
 _NOTIFICATION_LIST_LINES = (
     _TOOL_COMPLETED_AT,
@@ -346,7 +346,7 @@ def _saved_notifications(
         header = _NOTIFICATION_HEADER.match(
             text, starts[index], starts[index] + len(line)
         )
-        if header is None and line != _WATCH_INSTRUCTIONS_HEADING:
+        if header is None and line != WATCH_INSTRUCTIONS_TITLE:
             (blocks[-1][1] if blocks else leading).append(line)
             index += 1
             continue
