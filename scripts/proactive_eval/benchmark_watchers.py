@@ -38,6 +38,8 @@ from smarter_dev.bot.proactive.windows import two_pass_windows
 REPO_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(REPO_ROOT / ".env")
 
+# Frozen with jev-heldout-v1 (jev-benchmark-plan.md). Live paths run
+# jev-1.16.0 (#5); a re-run at 1.16.0 needs a new plan version.
 PINNED_JEV_MODEL_ID = "typesafe:jev-1.13.0"
 JEV_HELDOUT_PLAN_VERSION = "jev-heldout-v1"
 DEFAULT_JEV_HELDOUT_PLAN = DATA_DIR / "jev-heldout-v1-plan.json"

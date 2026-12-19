@@ -51,7 +51,7 @@ def test_production_default_is_pinned_jev_with_separate_skim(monkeypatch):
 
     watcher = run.watcher()
 
-    assert run.watcher_model_id == "typesafe:jev-1.13.0"
+    assert run.watcher_model_id == "typesafe:jev-1.16.0"
     assert run.uses_jev_batching
     assert run.skim_model_id == "claude-haiku-5-5"
     assert isinstance(watcher, JevWatcherRunner)
@@ -948,7 +948,7 @@ async def test_passive_message_buffers_without_arming_the_debounce(listener_setu
 async def test_jev_message_arms_batch_timer_even_in_passive_mode(
     listener_setup, monkeypatch
 ):
-    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "typesafe:jev-1.13.0")
+    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "typesafe:jev-1.16.0")
 
     await proactive.on_guild_message(_event(_hikari_message()))
 
@@ -961,7 +961,7 @@ async def test_jev_message_arms_batch_timer_even_in_passive_mode(
 async def test_jev_passive_sweep_leaves_batch_for_its_own_timer(
     listener_setup, monkeypatch
 ):
-    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "typesafe:jev-1.13.0")
+    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "typesafe:jev-1.16.0")
     await proactive.on_guild_message(_event(_hikari_message()))
     state = listener_setup.runtime.channel_states[1]
 
@@ -1068,7 +1068,7 @@ async def test_plain_active_message_buffers_for_the_producer(listener_setup):
 async def test_jev_producer_drains_at_most_ten_and_uses_fifteen_context(
     wake_setup, monkeypatch
 ):
-    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "typesafe:jev-1.13.0")
+    monkeypatch.setenv(proactive.WATCHER_MODEL_ENV_VAR, "typesafe:jev-1.16.0")
     scheduled = []
     monkeypatch.setattr(proactive, "_schedule_producer", scheduled.append)
     wake_setup.bot.rest.fetch_messages = lambda channel_id, before=None: _FakeIterator(

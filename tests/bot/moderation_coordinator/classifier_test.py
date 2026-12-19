@@ -399,6 +399,7 @@ def test_the_real_models_are_built_with_retries_off(monkeypatch):
     assert haiku.model_name == "claude-haiku-5-5"
     assert haiku.client.max_retries == 0
     jev = clf.build_jev_model()
+    assert jev.model_name == "jev-1.16.0"
     # The TypeSafe SDK's retry loop stops after the first attempt.
     stops = jev._provider.client._retry.stop.stops
     assert [

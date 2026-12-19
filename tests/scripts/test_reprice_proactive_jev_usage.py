@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import reprice_proactive_jev_usage  # noqa: E402
+from smarter_dev.web import llm_pricing  # noqa: E402
 from smarter_dev.web.models import UsageCostRow  # noqa: E402
 
 
@@ -57,6 +58,7 @@ async def _seed(db_session):
             _row("already-priced", cost="0.01"),
             _row("search-ranking", operation_type="web_search_ranking"),
             _row("other-model", model_id="gemini-4-hydrogen"),
+            _row("current-jev", model_id="jev-1.16.0"),
         ]
     )
     await db_session.commit()
@@ -76,6 +78,23 @@ async def test_prices_only_zero_cost_proactive_jev_rows(db_session):
     assert costs["already-priced"] == Decimal("0.01")
     assert costs["search-ranking"] == 0
     assert costs["other-model"] == 0
+    assert costs["current-jev"] == 0
+
+
+async def test_targets_only_jev_1_13_after_the_current_model_moves_on(db_session):
+    # The job fixes rows from before #101; it must not follow llm_pricing's
+    # current Jev id to newer rows.
+    assert reprice_proactive_jev_usage.REPRICED_MODEL_ID == "jev-1.13.0"
+    assert llm_pricing.JEV_MODEL_ID != reprice_proactive_jev_usage.REPRICED_MODEL_ID
+    db_session.add_all([_row("old-jev"), _row("current-jev", model_id="jev-1.16.0")])
+    await db_session.commit()
+
+    count, _total = await reprice_proactive_jev_usage.reprice(db_session, dry_run=False)
+
+    assert count == 1
+    costs = await _costs(db_session)
+    assert costs["old-jev"] == Decimal("0.03881459")
+    assert costs["current-jev"] == 0
 
 
 async def test_running_again_changes_nothing(db_session):

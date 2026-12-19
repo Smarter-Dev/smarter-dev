@@ -23,7 +23,7 @@ from pathlib import Path
 
 from smarter_dev.web.llm_pricing import JEV_INPUT_PRICE_PER_MILLION_USD
 
-ADDRESS_MODEL = os.getenv("WEB_SEARCH_ADDRESS_MODEL", "jev-1.13.0")
+ADDRESS_MODEL = os.getenv("WEB_SEARCH_ADDRESS_MODEL", "jev-1.16.0")
 # Opens when Jev leans to opening and neither veto fires. On the eval set
 # (scripts/address_eval) sites score 0.58 and up on OPEN and every search 0.37
 # or less; the vetoes are a margin, since no site scores above 0.21 on either

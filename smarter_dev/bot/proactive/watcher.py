@@ -338,7 +338,7 @@ class JevWatcherRunner:
     """Classifier-only watcher using Pydantic AI's native TypeSafe model."""
 
     model: Model | str
-    model_id: str = "typesafe:jev-latest"
+    model_id: str = "typesafe:jev-1.16.0"
     boolean_threshold: float = 0.5
     minimum_confidence: float = 0.2
     timeout_seconds: float = 30.0

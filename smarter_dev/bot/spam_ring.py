@@ -225,7 +225,7 @@ def transcript_filename(channel_id: str, now: datetime) -> str:
 #: TypeSafe's classifier, the model the message gate and proactive watcher run
 #: (``k8s/configmap.yaml`` PROACTIVE_WATCHER_MODEL). It answers typed yes/no
 #: questions about a text in one request, in about 0.2 s.
-JEV_MODEL_ID = "typesafe:jev-1.13.0"
+JEV_MODEL_ID = "typesafe:jev-1.16.0"
 
 #: Jev's bar for a ``True`` (pydantic_ai's default). Its reported confidence is
 #: the distance past this bar, scaled 0 at the bar to 1 at certainty.

@@ -27,7 +27,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from smarter_dev.shared.database import get_db_session_context
-from smarter_dev.web.llm_pricing import JEV_MODEL_ID
 from smarter_dev.web.llm_pricing import calc_cost
 from smarter_dev.web.models import UsageCostRow
 
@@ -36,6 +35,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("reprice_proactive_jev_usage")
 
+# The model the $0 rows were written under, before #101. Fixed here rather
+# than read from llm_pricing.JEV_MODEL_ID, which follows the live model.
+REPRICED_MODEL_ID = "jev-1.13.0"
+
 
 async def reprice(session: AsyncSession, *, dry_run: bool) -> tuple[int, Decimal]:
     """Price the $0 proactive Jev rows; return how many and the total added."""
@@ -43,7 +46,7 @@ async def reprice(session: AsyncSession, *, dry_run: bool) -> tuple[int, Decimal
         await session.scalars(
             select(UsageCostRow).where(
                 UsageCostRow.operation_type.like("proactive-%"),
-                UsageCostRow.model_id == JEV_MODEL_ID,
+                UsageCostRow.model_id == REPRICED_MODEL_ID,
                 UsageCostRow.cost_usd == 0,
             )
         )
@@ -78,7 +81,7 @@ async def main(argv: list[str] | None = None) -> int:
         "%s %d proactive %s rows; total added $%s",
         "would re-price" if args.dry_run else "re-priced",
         count,
-        JEV_MODEL_ID,
+        REPRICED_MODEL_ID,
         total,
     )
     return 0

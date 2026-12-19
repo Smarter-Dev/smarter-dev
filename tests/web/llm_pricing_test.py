@@ -442,6 +442,20 @@ class TestTypeSafePricing:
             calc_cost(1_000, 0, "typesafe:jev-1.13.0")
         assert "No pricing found" not in caplog.text
 
+    def test_current_jev_is_1_16_0(self):
+        assert llm_pricing.JEV_MODEL_ID == "jev-1.16.0"
+
+    def test_jev_1_16_bills_the_standard_rate_not_the_2026_offer(self):
+        # TypeSafe's 50% introductory offer ($0.021/M) ends 2026-12-31; the
+        # ledger records list price, as for every other provider.
+        assert calc_cost(1_000_000, 1_000_000, "jev-1.16.0") == Decimal("0.042")
+        assert calc_cost(924_157, 20_244, "typesafe:jev-1.16.0") == Decimal(
+            "0.038814594"
+        )
+
+    def test_jev_1_13_rows_keep_their_price_after_the_upgrade(self):
+        assert calc_cost(924_157, 20_244, "jev-1.13.0") == Decimal("0.038814594")
+
     def test_search_modules_read_the_rate_from_here(self):
         from smarter_dev.web.web_search import address
         from smarter_dev.web.web_search import ranking
@@ -454,10 +468,20 @@ class TestTypeSafePricing:
         # genai-prices has priced Jev itself since 0.1.13. The local table
         # stays because the search modules read the rate from it; this keeps
         # the two from drifting apart.
+        # The pinned genai-prices predates jev-1.16.0, so only the local table
+        # prices it; every id the library does know must still agree.
         library = find_provider_by_id(llm_pricing._snapshot.providers, "typesafe")
-        for model_id, price in llm_pricing._TYPESAFE_PRICES.items():
+        known_to_library = {
+            model_id: price
+            for model_id, price in llm_pricing._TYPESAFE_PRICES.items()
+            if library.find_model(model_id) is not None
+        }
+        assert "jev-1.13.0" in known_to_library
+        assert set(llm_pricing._TYPESAFE_PRICES) - set(known_to_library) <= {
+            llm_pricing.JEV_MODEL_ID
+        }
+        for model_id, price in known_to_library.items():
             entry = library.find_model(model_id)
-            assert entry is not None, model_id
             assert entry.prices.input_mtok == price.input_mtok, model_id
             assert not entry.prices.output_mtok, model_id
 

@@ -146,7 +146,7 @@ def scripted_jev(
             provider_details={"confidence": confidence},
         )
 
-    return FunctionModel(respond, model_name="jev-1.13.0")
+    return FunctionModel(respond, model_name="jev-1.16.0")
 
 
 #: A replayed attachment's bytes: the smallest file that is a PNG by its magic.
