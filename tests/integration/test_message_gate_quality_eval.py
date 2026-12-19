@@ -26,7 +26,7 @@ Environment:
     MESSAGE_GATE_EVAL_MODELS   comma-separated arms (default: gpt-6-luna,jev)
     MESSAGE_GATE_EVAL_CASES    comma-separated case ids to run (default: all)
     MESSAGE_GATE_EVAL_REPORT=1 also write reports/message_gate_eval_<timestamp>.json
-    MESSAGE_GATE_JEV_MODEL     Jev model id (default typesafe:jev-1.13.0)
+    MESSAGE_GATE_JEV_MODEL     Jev model id (default typesafe:jev-1.16.0)
     MESSAGE_GATE_JEV_BOOLEAN_THRESHOLD  typesafe_boolean_threshold (default 0.5)
 
 The test asserts only execution integrity: every case got a parseable decision

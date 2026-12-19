@@ -26,7 +26,7 @@ from smarter_dev.shared.usage_meter import UsageMeter
 from smarter_dev.shared.usage_meter import run_through
 from smarter_dev.web.llm_pricing import JEV_INPUT_PRICE_PER_MILLION_USD
 
-RANK_MODEL = os.getenv("WEB_SEARCH_RANK_MODEL", "jev-1.13.0")
+RANK_MODEL = os.getenv("WEB_SEARCH_RANK_MODEL", "jev-1.16.0")
 # A score of 0.7 or more counts as relevant: on the eval's labelled sets 0.6
 # to 0.8 score the same, 0.5 lets store and job pages through and 0.9 drops
 # pages that answer part of the request.

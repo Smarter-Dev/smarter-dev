@@ -75,6 +75,8 @@ def test_freeze_and_verify_hash_every_private_sidecar(tmp_path, monkeypatch) -> 
         "windows": 2,
     }
     assert len(manifest["fixtures"][0]["sha256"]["wake_labels"]) == 64
+    # A new freeze records a pinned id, never a floating alias.
+    assert manifest["models"]["jev"] == "typesafe:jev-1.16.0"
     assert manifest["price_assumptions_per_million_tokens_usd"] == {
         "typesafe_input": 0.042,
         "typesafe_output": 0.0,

@@ -234,5 +234,5 @@ def test_gate_model_is_jev(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
     model = message_gate.get_gate_model()
     assert isinstance(model, TypeSafeModel)
-    assert model.model_name == "jev-1.13.0"
+    assert model.model_name == "jev-1.16.0"
     assert message_gate.get_gate_model() is model

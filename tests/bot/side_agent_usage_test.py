@@ -650,7 +650,7 @@ def gate_model():
 async def test_message_gate_lands_as_jev(api, db_session, gate_model):
     usage = RequestUsage(input_tokens=1_200)
     message_gate._gate_model = _output_model(
-        {"candidate_1": True, "candidate_2": False}, usage, name="jev-1.13.0"
+        {"candidate_1": True, "candidate_2": False}, usage, name="jev-1.16.0"
     )
 
     allowed = await message_gate.filter_messages(
@@ -666,7 +666,7 @@ async def test_message_gate_lands_as_jev(api, db_session, gate_model):
     assert payload["operation_type"] == "chat_message_gate"
     assert _stage(payload)["model_name"] == message_gate.GATE_MODEL_ID
     [row] = await _land(db_session, payload)
-    assert (row.provider_key, row.model_id) == ("typesafe", "jev-1.13.0")
+    assert (row.provider_key, row.model_id) == ("typesafe", "jev-1.16.0")
     assert row.input_tokens == 1_200
     assert row.cost_usd == calc_cost_by_request(
         message_gate.GATE_MODEL_ID, _tokens(usage), [_tokens(usage)]
@@ -678,7 +678,7 @@ async def test_message_gate_lands_as_jev(api, db_session, gate_model):
 async def test_message_gate_fails_open_and_still_records(api, gate_model):
     # A missing field: retries=0, so the run raises after the billed response.
     message_gate._gate_model = _output_model(
-        {"candidate_1": True}, RequestUsage(input_tokens=900), name="jev-1.13.0"
+        {"candidate_1": True}, RequestUsage(input_tokens=900), name="jev-1.16.0"
     )
 
     allowed = await message_gate.filter_messages(

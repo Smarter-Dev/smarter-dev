@@ -197,13 +197,15 @@ The application uses Pydantic Settings to automatically load these from the envi
 
 The bot deployment reads `typesafe-api-key` from `smarter-dev-secrets` as
 `TYPESAFE_API_KEY`. The production ConfigMap selects pinned
-`typesafe:jev-1.13.0`. Jev evaluates at most ten new messages with the last
+`typesafe:jev-1.16.0`. Jev evaluates at most ten new messages with the last
 15 prior messages, after five minutes of quiet or ten minutes from the first
 pending message. Direct mentions and replies wake the agent immediately.
 The separately configured GLM skim model remains available for text generation
 after a wake; it does not classify messages when Jev fails. A Jev provider
 error or timeout produces a logged abstention with no watcher wake or GLM call.
-The evaluated Jev minimum-field confidence threshold is 0.0.
+The evaluated Jev minimum-field confidence threshold is 0.0. That threshold
+and the batch sizes were scored on `jev-1.13.0` and carried unchanged to
+`jev-1.16.0`.
 
 To roll back immediately, set `PROACTIVE_WATCHER_MODEL` on the bot Deployment
 to `z-ai/glm-5.3-flash` with `kubectl set env deployment/smarter-dev-bot

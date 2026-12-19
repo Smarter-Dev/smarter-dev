@@ -121,7 +121,7 @@ def freeze(tuning: list[Path], heldout: list[Path]) -> dict:
         "label_policy_version": POLICY_VERSION,
         "created_at": datetime.now(UTC).isoformat(),
         "models": {
-            "jev": "typesafe:jev-latest",
+            "jev": "typesafe:jev-1.16.0",
             "glm": "z-ai/glm-5.3-flash",
             "skim": "z-ai/glm-5.3-flash",
             "responder": "gemini-3.8-flash",

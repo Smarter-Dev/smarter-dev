@@ -39,6 +39,7 @@ DEFAULT_SELECTION = DATA_DIR / "jev-pilot-selection.json"
 DEFAULT_OUTPUT = DATA_DIR / "runs" / "jev-pilot.json"
 SELECTION_VERSION = "jev-pilot-stratified-v1"
 SELECTION_SEED = 20260921
+# Frozen: the pilot was scored at 1.13.0. Live paths run jev-1.16.0 (#5).
 JEV_MODEL_ID = "typesafe:jev-1.13.0"
 NEGATIVE_COUNT = 14
 EXPECTED_COUNTS = {"required": 8, "negative": 110, "ambiguous": 2}

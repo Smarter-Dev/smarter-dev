@@ -887,14 +887,18 @@ _OPENCODE_ZEN_PRICES: dict[str, types.ModelPrice] = {
 # _patch_provider cannot carry these and they are priced directly. The web
 # search ranker and address check price Jev themselves from
 # JEV_INPUT_PRICE_PER_MILLION_USD, so the rate lives only here (#101). The
-# proactive watcher reports "typesafe:jev-1.13.0" and its rows store the bare
-# id; both resolve here.
-JEV_MODEL_ID = "jev-1.13.0"
+# proactive watcher reports "typesafe:jev-1.16.0" and its rows store the bare
+# id; both resolve here. Jev 1.16's 50% introductory offer ($0.021/M through
+# 2026-12-31) is not recorded: the ledger keeps list price, as for every other
+# provider. jev-1.13.0 stays priced for the rows written before the upgrade.
+JEV_MODEL_ID = "jev-1.16.0"
+_JEV_LIST_PRICE = types.ModelPrice(
+    input_mtok=Decimal("0.042"),
+    output_mtok=Decimal("0"),
+)
 _TYPESAFE_PRICES: dict[str, types.ModelPrice] = {
-    JEV_MODEL_ID: types.ModelPrice(
-        input_mtok=Decimal("0.042"),
-        output_mtok=Decimal("0"),
-    ),
+    JEV_MODEL_ID: _JEV_LIST_PRICE,
+    "jev-1.13.0": _JEV_LIST_PRICE,
 }
 JEV_INPUT_PRICE_PER_MILLION_USD = _TYPESAFE_PRICES[JEV_MODEL_ID].input_mtok
 

@@ -46,7 +46,7 @@ from smarter_dev.shared.usage_meter import UsageMeter
 logger = logging.getLogger(__name__)
 
 # Same model the proactive watcher runs (k8s/configmap.yaml PROACTIVE_WATCHER_MODEL).
-GATE_MODEL_ID = "typesafe:jev-1.13.0"
+GATE_MODEL_ID = "typesafe:jev-1.16.0"
 # pydantic_ai's TypeSafe default; the eval was scored at it.
 GATE_BOOLEAN_THRESHOLD = 0.5
 # The gate holds up the turn, and Jev answers in ~0.2 s; past this, fail open.

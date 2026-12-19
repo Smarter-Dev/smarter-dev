@@ -24,7 +24,7 @@ from smarter_dev.bot.proactive.models import typesafe_key_present
 REPO_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(REPO_ROOT / ".env")
 
-DEFAULT_MODELS = ("typesafe:jev-latest", "z-ai/glm-5.3-flash")
+DEFAULT_MODELS = ("typesafe:jev-1.16.0", "z-ai/glm-5.3-flash")
 
 
 def _glm_key_present() -> bool:

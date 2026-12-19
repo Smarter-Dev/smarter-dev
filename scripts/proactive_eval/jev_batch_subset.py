@@ -31,6 +31,7 @@ from smarter_dev.bot.proactive.windows import jev_batch_windows
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
+# Frozen: this replay was scored at 1.13.0. Live paths run jev-1.16.0 (#5).
 MODEL_ID = "typesafe:jev-1.13.0"
 # Captured bot author name in the same guild's frozen fixture collection.
 BOT_DISPLAY_NAME = "Smarter Dev"

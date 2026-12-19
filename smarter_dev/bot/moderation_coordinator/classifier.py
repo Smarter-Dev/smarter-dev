@@ -7,7 +7,7 @@ one request on one backend (:func:`choose_backend`):
   is needed (``scam``, ``abuse``), or when the message has an image: Jev
   cannot see images. It then answers every label, the ring's included, in one
   JSON reply, with the message's images (:func:`load_images`) in view.
-* **Jev** (``typesafe:jev-1.13.0``) when only the ring's validated yes/no
+* **Jev** (``typesafe:jev-1.16.0``) when only the ring's validated yes/no
   questions are needed. The promotion question and the participant questions go
   in one request; with no candidates it is exactly the ring's own ad check.
 
