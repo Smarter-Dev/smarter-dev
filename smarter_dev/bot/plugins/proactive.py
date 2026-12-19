@@ -161,7 +161,7 @@ SKIM_MODEL_ENV_VAR = "PROACTIVE_SKIM_MODEL"
 # Claude Opus 5.5 on the direct Anthropic key since 2026-10-17 (#199), as the
 # ConfigMap sets it; build_agent_model routes any claude-* id there.
 DEFAULT_AGENT_MODEL = "claude-opus-5-5"
-DEFAULT_WATCHER_MODEL = "typesafe:jev-1.13.0"
+DEFAULT_WATCHER_MODEL = "typesafe:jev-1.16.0"
 # The agent's skim tool still needs a separate text model.
 DEFAULT_SKIM_MODEL = "claude-haiku-5-5"
 HISTORY_FETCH_LIMIT = 60
