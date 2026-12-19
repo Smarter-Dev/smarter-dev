@@ -24,8 +24,11 @@ import fakeredis.aioredis
 import hikari
 import pytest
 from pydantic_ai.messages import ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelRequest
 from pydantic_ai.messages import ModelResponse
+from pydantic_ai.messages import SystemPromptPart
 from pydantic_ai.messages import TextPart
+from pydantic_ai.messages import UserPromptPart
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.models.function import FunctionModel
 
@@ -35,10 +38,23 @@ from smarter_dev.bot.proactive.agent import KimiAgentRunner
 from smarter_dev.bot.proactive.agent import build_kimi_agent
 from smarter_dev.bot.proactive.history_store import IDLE_INDEX_KEY
 from smarter_dev.bot.proactive.notifications import mention_notification
+from smarter_dev.bot.proactive.notifications import render_ledgered_notifications
 from smarter_dev.bot.proactive.types import ChannelMessage
 from smarter_dev.bot.services.proactive_settings_service import EnabledProactiveChannel
 from smarter_dev.bot.services.proactive_settings_service import ProactiveChannelSettings
 from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
+from tests.bot.notification_format_variants import BRACKETED_LABEL
+from tests.bot.notification_format_variants import BRACKETED_THREAD_LABEL
+from tests.bot.notification_format_variants import MULTILINE_PREVIEW
+from tests.bot.notification_format_variants import OLA
+from tests.bot.notification_format_variants import OLD_NAMED_HEADER
+from tests.bot.notification_format_variants import OLD_NUMERIC_HEADER
+from tests.bot.notification_format_variants import (
+    OWNER_RESTRICTED_TITLE_MALFORMED_LEDGER,
+)
+from tests.bot.notification_format_variants import OWNER_RESTRICTED_TITLE_MISSING_LEDGER
+from tests.bot.notification_format_variants import PREVIEW_SECOND_LINE
+from tests.bot.notification_format_variants import THREAD_TITLE
 from tests.bot.privacy_reply_mention_proactive_test import BOT
 from tests.bot.privacy_reply_mention_proactive_test import BOT_ANSWER
 from tests.bot.privacy_reply_mention_proactive_test import CHANNEL
@@ -58,6 +74,7 @@ from tests.bot.privacy_reply_mention_proactive_test import KAI_TO_NIA_MESSAGE
 from tests.bot.privacy_reply_mention_proactive_test import KAI_TO_NIA_SECOND_LINE
 from tests.bot.privacy_reply_mention_proactive_test import KEPT_WORDS
 from tests.bot.privacy_reply_mention_proactive_test import NIA
+from tests.bot.privacy_reply_mention_proactive_test import NIA_QUESTION
 from tests.bot.privacy_reply_mention_proactive_test import NIA_TRIGGER
 from tests.bot.privacy_reply_mention_proactive_test import NIA_WORDS
 from tests.bot.privacy_reply_mention_proactive_test import SKIM_SUMMARY
@@ -67,6 +84,7 @@ from tests.bot.selective_history_fixture import GUILD
 from tests.bot.selective_history_fixture import MALFORMED_LEDGER
 from tests.bot.selective_history_fixture import MISSING_LEDGER
 from tests.bot.selective_history_fixture import SAVED
+from tests.bot.selective_history_fixture import saved_guild_history
 
 HISTORY_KEY = f"proactive:guild-history:{GUILD}"
 # Words that only ever reached the history through a summary.
@@ -205,14 +223,61 @@ class _Iterator:
         return generate()
 
 
+OTHER_GUILD = "777777777777777777"
+SECOND_GENERAL = "666666666666666666"
+
+
 class _Discord:
     """Answers ``fetch_message`` from the window, with any edits, or fails
-    every call when ``available`` is False."""
+    every call when ``available`` is False. ``CHANNEL`` is #general in
+    ``channel_guild``; ``second_general`` adds another #general to the
+    guild."""
 
-    def __init__(self, *, available: bool = True, edits: dict[str, str] | None = None):
+    def __init__(
+        self,
+        *,
+        available: bool = True,
+        edits: dict[str, str] | None = None,
+        channel_guild: str = GUILD,
+        second_general: bool = False,
+    ):
         self.available = available
         self.edits = edits or {}
+        self.channel_guild = channel_guild
+        self.second_general = second_general
         self.fetched: list[tuple[int, int]] = []
+        self.listed = 0
+
+    def channel(self, channel_id) -> SimpleNamespace | None:
+        if int(channel_id) != int(CHANNEL):
+            return None
+        return SimpleNamespace(
+            id=int(CHANNEL),
+            name="general",
+            guild_id=int(self.channel_guild),
+            type=hikari.ChannelType.GUILD_TEXT,
+        )
+
+    def guild_channels(self, guild_id) -> dict[int, SimpleNamespace]:
+        self.listed += 1
+        general = self.channel(CHANNEL)
+        channels = {general.id: general} if str(guild_id) == self.channel_guild else {}
+        if self.second_general:
+            channels[int(SECOND_GENERAL)] = SimpleNamespace(
+                id=int(SECOND_GENERAL),
+                name="general",
+                guild_id=int(guild_id),
+                type=hikari.ChannelType.GUILD_TEXT,
+            )
+        return channels
+
+    async def fetch_channel(self, channel_id):
+        raise hikari.NotFoundError("", {}, b"")
+
+    async def fetch_guild_channels(self, guild_id):
+        if not self.available:
+            raise hikari.ComponentStateConflictError("Discord is unreachable")
+        return list(self.guild_channels(guild_id).values())
 
     async def fetch_message(self, channel_id, message_id):
         if not self.available:
@@ -247,6 +312,8 @@ def _bot(discord: _Discord, redis) -> SimpleNamespace:
     rest = SimpleNamespace(
         fetch_message=discord.fetch_message,
         fetch_messages=discord.fetch_messages,
+        fetch_channel=discord.fetch_channel,
+        fetch_guild_channels=discord.fetch_guild_channels,
         fetch_roles=AsyncMock(return_value=[]),
         fetch_member=AsyncMock(
             return_value=SimpleNamespace(nickname=None, role_ids=[])
@@ -262,7 +329,9 @@ def _bot(discord: _Discord, redis) -> SimpleNamespace:
             id=int(BOT), username="smarter-bot", is_bot=True
         ),
         cache=SimpleNamespace(
-            get_guild_channel=lambda channel_id: SimpleNamespace(name="general"),
+            get_guild_channel=discord.channel,
+            get_thread=lambda channel_id: None,
+            get_guild_channels_view_for_guild=lambda guild_id: {},
             get_guild=lambda guild_id: SimpleNamespace(name="Smarter Dev"),
             get_guilds_view=lambda: {int(GUILD): SimpleNamespace(id=int(GUILD))},
             get_message=lambda message_id: None,
@@ -682,6 +751,257 @@ async def test_a_notification_naming_a_message_not_addressed_to_the_bot_is_withh
 
     for words in (KAI_TO_NIA, KAI_TO_NIA_SECOND_LINE, KAI_NAME_ONLY, *KEPT_WORDS):
         assert words not in seen.text
+
+
+# -- notification formats older bots wrote ------------------------------------
+# Each variant changes only the mention and reply headers of the
+# missing-ledger sample (``tests.bot.notification_format_variants``), and the
+# notifications are the only copy of kai's mention and no-ping reply.
+
+OLDER_FORMATS = {
+    "old-named-header": OLD_NAMED_HEADER,
+    "old-numeric-header": OLD_NUMERIC_HEADER,
+    "multiline-preview": MULTILINE_PREVIEW,
+    "bracketed-thread-label": BRACKETED_THREAD_LABEL,
+}
+
+
+def _only_copies(samples: dict[str, Path]) -> dict:
+    return {
+        **{
+            f"brief-only-{name}": partial(_brief_only, sample)
+            for name, sample in samples.items()
+        },
+        **{
+            f"notification-read-only-{name}": partial(_notification_read_only, sample)
+            for name, sample in samples.items()
+        },
+    }
+
+
+OLDER_FORMAT_ONLY_COPY = _only_copies(OLDER_FORMATS)
+OLD_NAMED_HEADER_ONLY_COPY = _only_copies({"old-named-header": OLD_NAMED_HEADER})
+# Words a header or a reply's quote of the bot carried, never copied over.
+_NEVER_COPIED_FROM_A_HEADER = (
+    *_NOTHING_UNVERIFIED,
+    PREVIEW_SECOND_LINE,
+    BRACKETED_LABEL,
+)
+
+
+@pytest.mark.parametrize(
+    "history", list(OLDER_FORMAT_ONLY_COPY.values()), ids=list(OLDER_FORMAT_ONLY_COPY)
+)
+async def test_an_older_notification_format_keeps_kais_mention_and_reply(
+    embedded_wake, history
+):
+    _selective()
+    discord = _Discord()
+
+    seen = await embedded_wake(history(), discord)
+    reloaded = await embedded_wake(seen.saved, _Discord(available=False))
+
+    for words in KEPT_WORDS:
+        assert words in seen.model_input
+        assert words in seen.saved
+        assert words in reloaded.model_input
+    for words in _NEVER_COPIED_FROM_A_HEADER:
+        assert words not in seen.text
+        assert words not in reloaded.text
+    assert set(discord.fetched) == {
+        (int(CHANNEL), int(KAI_MENTION_MESSAGE.id)),
+        (int(CHANNEL), int(KAI_NO_PING_MESSAGE.id)),
+    }
+
+
+@pytest.mark.parametrize(
+    "history", list(OLDER_FORMAT_ONLY_COPY.values()), ids=list(OLDER_FORMAT_ONLY_COPY)
+)
+async def test_without_discord_an_older_notification_format_stays_withheld(
+    embedded_wake, history
+):
+    _selective()
+
+    seen = await embedded_wake(history(), _Discord(available=False))
+
+    for words in (*KEPT_WORDS, *_NEVER_COPIED_FROM_A_HEADER):
+        assert words not in seen.text
+
+
+@pytest.mark.parametrize(
+    "history",
+    list(OLD_NAMED_HEADER_ONLY_COPY.values()),
+    ids=list(OLD_NAMED_HEADER_ONLY_COPY),
+)
+async def test_an_older_header_whose_name_two_channels_share_is_withheld(
+    embedded_wake, history
+):
+    _selective()
+    discord = _Discord(second_general=True)
+
+    seen = await embedded_wake(history(), discord)
+
+    for words in (*KEPT_WORDS, *_NOTHING_UNVERIFIED):
+        assert words not in seen.text
+    assert discord.fetched == []
+    assert discord.listed == 1
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        *NOTIFICATION_ONLY.values(),
+        *_only_copies(
+            {
+                "old-named-header": OLD_NAMED_HEADER,
+                "old-numeric-header": OLD_NUMERIC_HEADER,
+            }
+        ).values(),
+    ],
+    ids=[
+        *NOTIFICATION_ONLY,
+        *_only_copies(
+            {
+                "old-named-header": OLD_NAMED_HEADER,
+                "old-numeric-header": OLD_NUMERIC_HEADER,
+            }
+        ),
+    ],
+)
+async def test_a_notification_naming_a_channel_of_another_guild_is_never_fetched(
+    embedded_wake, history
+):
+    _selective()
+    discord = _Discord(channel_guild=OTHER_GUILD)
+
+    seen = await embedded_wake(history(), discord)
+
+    for words in (*KEPT_WORDS, *_NOTHING_UNVERIFIED):
+        assert words not in seen.text
+    assert discord.fetched == []
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        partial(_brief_only, MISSING_LEDGER),
+        *_only_copies({"multiline-preview": MULTILINE_PREVIEW}).values(),
+    ],
+    ids=[
+        "brief-only-missing-ledger",
+        *_only_copies({"multiline-preview": MULTILINE_PREVIEW}),
+    ],
+)
+async def test_a_reply_whose_saved_target_discord_does_not_confirm_is_withheld(
+    embedded_wake, history
+):
+    """The saved reply says kai answered nia's question; Discord says kai
+    answered the bot's message."""
+    _selective()
+    saved = history()
+    forged = saved.replace(
+        f"replied to your message id={BOT_ANSWER.id}",
+        f"replied to your message id={NIA_QUESTION.id}",
+    )
+    assert forged != saved
+
+    seen = await embedded_wake(forged, _Discord())
+
+    assert KAI_NO_PING not in seen.text
+    assert KAI_MENTION in seen.model_input
+
+
+# -- a thread whose title another member wrote --------------------------------
+# kai's mention and no-ping reply sit in a thread ola titled. ola opts out
+# while the memory block loads; kai has no rule.
+
+OWNER_TITLE_SAMPLES = {
+    "owner-restricted-title-missing-ledger": OWNER_RESTRICTED_TITLE_MISSING_LEDGER,
+    "owner-restricted-title-malformed-ledger": OWNER_RESTRICTED_TITLE_MALFORMED_LEDGER,
+}
+OWNER_TITLE_HISTORIES = {
+    **{name: sample.read_text for name, sample in OWNER_TITLE_SAMPLES.items()},
+    **_only_copies(OWNER_TITLE_SAMPLES),
+}
+
+
+def _ola_opts_out() -> None:
+    get_blocked_users().load(2, [OLA])
+
+
+@pytest.fixture
+def ola_opts_out_during_the_memory_refresh(monkeypatch):
+    async def memory_while_ola_opts_out(run, guild_id) -> str:
+        _ola_opts_out()
+        return ""
+
+    monkeypatch.setattr(proactive, "load_memory_block", memory_while_ola_opts_out)
+
+
+def _assert_kais_words_kept_without_the_title(seen, reloaded) -> None:
+    for words in KEPT_WORDS:
+        assert words in seen.model_input
+        assert words in seen.saved
+        assert words in reloaded.model_input
+    assert THREAD_TITLE not in seen.text
+    assert THREAD_TITLE not in reloaded.text
+
+
+@pytest.mark.parametrize(
+    "history", list(OWNER_TITLE_HISTORIES.values()), ids=list(OWNER_TITLE_HISTORIES)
+)
+async def test_a_saved_thread_title_is_dropped_when_its_author_opts_out(
+    embedded_wake, ola_opts_out_during_the_memory_refresh, history
+):
+    seen = await embedded_wake(history(), _Discord())
+    reloaded = await embedded_wake(seen.saved, _Discord(available=False))
+
+    _assert_kais_words_kept_without_the_title(seen, reloaded)
+
+
+async def _saved_from_a_thread_today() -> str:
+    """kai's mention and no-ping reply as the bot queues and saves them now,
+    in a thread ola titled, while ola allows every message."""
+    thread = SimpleNamespace(
+        id=int(CHANNEL), name=THREAD_TITLE, owner_id=int(OLA), guild_id=int(GUILD)
+    )
+    bot = SimpleNamespace(
+        cache=SimpleNamespace(
+            get_guild_channel=lambda channel_id: None,
+            get_thread=lambda channel_id: thread
+            if int(channel_id) == int(CHANNEL)
+            else None,
+        )
+    )
+    state = proactive.ChannelProducerState(guild_id=GUILD, channel_id=CHANNEL)
+    queued = [
+        proactive._engagement_notification(
+            bot, state, _discord_message(message), message, BOT
+        )
+        for message in (KAI_MENTION_MESSAGE, KAI_NO_PING_MESSAGE)
+    ]
+    brief = render_ledgered_notifications(queued)
+    return await saved_guild_history(
+        [
+            ModelRequest(
+                parts=[SystemPromptPart("be helpful"), UserPromptPart(brief.text)],
+                metadata=brief.request_metadata(1),
+            ),
+            ModelResponse(parts=[TextPart("done")]),
+        ]
+    )
+
+
+async def test_a_mention_saved_from_a_thread_today_never_carries_its_title(
+    embedded_wake, ola_opts_out_during_the_memory_refresh
+):
+    saved = await _saved_from_a_thread_today()
+    assert THREAD_TITLE not in saved
+
+    seen = await embedded_wake(saved, _Discord())
+    reloaded = await embedded_wake(seen.saved, _Discord(available=False))
+
+    _assert_kais_words_kept_without_the_title(seen, reloaded)
 
 
 # -- the idle fold ------------------------------------------------------------

@@ -371,7 +371,9 @@ async def test_a_post_with_no_row_runs_on_its_forums_settings(forum_setup):
     assert [m.id for m in state.buffer] == []
     context, store = setup.produced[0]
     assert context.channel_id == str(POST)
-    assert context.channel_name == "How do I sort a dict?"
+    # A post is named by its id: its title belongs to the post's author, whose
+    # privacy choice can change after the label is saved.
+    assert context.channel_name == ""
     # The forum's watch instructions, not an empty store of the post's.
     assert [entry.text for entry in store.entries] == ["python questions"]
 
@@ -478,8 +480,10 @@ async def test_an_opening_mention_reaches_the_agent_with_title_and_tags(forum_se
     mention = next(
         n for n in setup.run.guild_state_for(GUILD).queue.items if n.kind == "mention"
     )
+    # The title stays in the opening message, which its own author wrote; the
+    # label that outlives the message names the post by its id.
     assert 'titled "How do I sort a dict?" (tags: python, help)' in mention.body
-    assert mention.channel_name == "How do I sort a dict?"
+    assert mention.channel_name == ""
 
 
 async def test_an_uncached_posts_tags_are_read_from_its_forum(forum_setup):
@@ -1897,17 +1901,16 @@ async def test_a_thread_with_no_row_runs_on_its_channels_settings(
     forum_setup, thread, parent
 ):
     setup = forum_setup({parent: True}, addenda={parent: _addendum("be brief")})
-    name = setup.bot.cache.get_thread(thread).name
 
     await proactive.on_guild_message(_event(thread, _message(500)))
     state = setup.run.channel_states[thread]
     await proactive._run_producer(state)
 
     context, store = setup.produced[0]
-    # The thread is its own conversation, under its own title, on the parent's
-    # watch instructions.
+    # The thread is its own conversation, named by its id rather than its
+    # title, on the parent's watch instructions.
     assert context.channel_id == str(thread)
-    assert context.channel_name == name
+    assert context.channel_name == ""
     assert [entry.text for entry in store.entries] == ["be brief"]
 
 

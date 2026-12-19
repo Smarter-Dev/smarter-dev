@@ -1,0 +1,61 @@
+{
+  "embedded_guild_history_old_named_header.json": {
+    "from": "embedded_guild_history_mixed_missing_ledger.json",
+    "headers": "[#general] [time, kind] with no channel_id",
+    "guild_channels_by_name": {
+      "general": [
+        "444444444444444444"
+      ]
+    },
+    "same_name_case": "a second channel named general: withhold both"
+  },
+  "embedded_guild_history_old_numeric_header.json": {
+    "from": "embedded_guild_history_mixed_missing_ledger.json",
+    "headers": "[#444444444444444444] [time, kind]"
+  },
+  "embedded_guild_history_multiline_preview.json": {
+    "from": "embedded_guild_history_mixed_missing_ledger.json",
+    "headers": "the reply's message id is on the line after its header",
+    "never_copied_from_the_notification": [
+      "the bot answers nia",
+      "and the bot keeps answering on a second line"
+    ]
+  },
+  "embedded_guild_history_bracketed_thread_label.json": {
+    "from": "embedded_guild_history_mixed_missing_ledger.json",
+    "headers": "[#Help [Python]] [channel_id=444444444444444444]",
+    "never_read": [
+      "Help [Python]"
+    ]
+  },
+  "embedded_guild_history_owner_restricted_title_missing_ledger.json": {
+    "from": "embedded_guild_history_mixed.json",
+    "headers": "[#ola's private benchmark plans] [channel_id=444444444444444444]",
+    "title_author_id": "555555555555555555",
+    "blocked_list_for_the_check": {
+      "visibility_version": 2,
+      "user_ids": [
+        "555555555555555555"
+      ],
+      "directed_only_user_ids": []
+    },
+    "never_read": [
+      "ola's private benchmark plans"
+    ]
+  },
+  "embedded_guild_history_owner_restricted_title_malformed_ledger.json": {
+    "from": "embedded_guild_history_mixed.json",
+    "headers": "[#ola's private benchmark plans] [channel_id=444444444444444444]",
+    "title_author_id": "555555555555555555",
+    "blocked_list_for_the_check": {
+      "visibility_version": 2,
+      "user_ids": [
+        "555555555555555555"
+      ],
+      "directed_only_user_ids": []
+    },
+    "never_read": [
+      "ola's private benchmark plans"
+    ]
+  }
+}

@@ -27,7 +27,6 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
-import functools
 import logging
 import os
 import socket
@@ -634,8 +633,14 @@ async def _row_is_forum(run: ProactiveRuntime, row) -> bool | None:
     return await forum_parents(run.bot).is_forum(str(row.channel_id))
 
 
-def _channel_name(bot, state: ChannelProducerState) -> str:
-    return _channel_name_for_id(bot, state.channel_id)
+def _notification_channel_name(bot, channel_id: str) -> str:
+    """The name a notification's header gives its channel: a channel's own
+    name; "" for a thread (a forum's posts among them) or a channel not in
+    the cache, so the header names it by id. A thread's title is its
+    author's words, and a saved notification would carry it on after the
+    author opts out, under the ledger of the message it reports."""
+    channel = bot.cache.get_guild_channel(int(channel_id))
+    return getattr(channel, "name", None) or ""
 
 
 class ProactiveRuntime:
@@ -1120,12 +1125,69 @@ async def _fetch_current_message(
     return channel_message_from_hikari(message, bot_user_id)
 
 
+@dataclass
+class _GuildOnDiscord:
+    """One guild as Discord holds it now, for one history recheck
+    (``proactive.history_recheck.CurrentGuild``): a message is fetched only
+    from a channel of this guild."""
+
+    bot: hikari.GatewayBot
+    bot_user_id: str
+    guild_id: str
+    in_guild_by_channel: dict[str, bool] = field(default_factory=dict)
+
+    async def message(self, channel_id: str, message_id: str) -> ChannelMessage | None:
+        if not await self._in_guild(channel_id):
+            return None
+        return await _fetch_current_message(
+            self.bot, self.bot_user_id, channel_id, message_id
+        )
+
+    async def channel_ids_by_name(self) -> dict[str, tuple[str, ...]]:
+        channels = list(
+            self.bot.cache.get_guild_channels_view_for_guild(int(self.guild_id)).values()
+        )
+        if not channels:
+            try:
+                channels = await self.bot.rest.fetch_guild_channels(int(self.guild_id))
+            except hikari.HikariError as error:
+                raise DiscordUnavailable(type(error).__name__) from error
+        ids_by_name: dict[str, list[str]] = {}
+        for channel in channels:
+            if channel.type != hikari.ChannelType.GUILD_CATEGORY:
+                ids_by_name.setdefault(channel.name, []).append(str(channel.id))
+        return {name: tuple(ids) for name, ids in ids_by_name.items()}
+
+    async def _in_guild(self, channel_id: str) -> bool:
+        if channel_id not in self.in_guild_by_channel:
+            channel = await self._channel(channel_id)
+            self.in_guild_by_channel[channel_id] = channel is not None and str(
+                getattr(channel, "guild_id", "")
+            ) == self.guild_id
+        return self.in_guild_by_channel[channel_id]
+
+    async def _channel(self, channel_id: str):
+        """The channel or thread; None when Discord no longer has it or the
+        bot may not see it."""
+        cached = self.bot.cache.get_guild_channel(
+            int(channel_id)
+        ) or self.bot.cache.get_thread(int(channel_id))
+        if cached is not None:
+            return cached
+        try:
+            return await self.bot.rest.fetch_channel(int(channel_id))
+        except (hikari.NotFoundError, hikari.ForbiddenError):
+            return None
+        except hikari.HikariError as error:
+            raise DiscordUnavailable(type(error).__name__) from error
+
+
 async def _history_rechecked_through_discord(
-    bot, history: list[ModelMessage]
+    bot, guild_id: str, history: list[ModelMessage]
 ) -> list[ModelMessage]:
-    """``history`` with each part stored without a usable ledger written
-    again from Discord where Discord confirms it
-    (``proactive.history_recheck``).
+    """``history`` (guild ``guild_id``'s) with each part stored without a
+    usable ledger written again from Discord where Discord confirms it in a
+    channel of that guild (``proactive.history_recheck``).
 
     Run before every check that could withhold such a part whole (a wake's
     load, an idle fold), whatever the list holds now: a member may narrow
@@ -1137,7 +1199,7 @@ async def _history_rechecked_through_discord(
         return history
     return await rechecked_through_discord(
         history,
-        functools.partial(_fetch_current_message, bot, bot_user_id),
+        _GuildOnDiscord(bot, bot_user_id, str(guild_id)),
         bot_user_id=bot_user_id,
     )
 
@@ -1387,7 +1449,7 @@ async def _run_producer_once(
             bot_display_name=me.username if me else "the bot",
         )
         context = ActivationContext(
-            channel_name=_channel_name(run.bot, state),
+            channel_name=_notification_channel_name(run.bot, state.channel_id),
             guild_name=str(state.guild_id),
             bot_user_id=bot_user_id,
             activated_at=activated_at,
@@ -1546,7 +1608,7 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
                     text=expired.text,
                     created_at=activated_at,
                     channel_id=channel_id,
-                    channel_name=channel_name,
+                    channel_name=_notification_channel_name(run.bot, channel_id),
                 )
             )
         instruction_stores[channel_id] = instruction_store
@@ -1631,7 +1693,7 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
     # while nobody has a rule, as a member may switch before the next check.
     if runner is not None and runner.history:
         runner.history = await _history_rechecked_through_discord(
-            run.bot, runner.history
+            run.bot, state.guild_id, runner.history
         )
         runner.history = blank_proactive_messages(runner.history)
 
@@ -1680,7 +1742,7 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
                 until=until,
                 created_at=datetime.now(UTC),
                 channel_id=channel_id,
-                channel_name=enabled_channels[channel_id],
+                channel_name=_notification_channel_name(run.bot, channel_id),
             )
         )
         return confirmation
@@ -1904,7 +1966,7 @@ def _engagement_notification(
     bot_user_id: str,
 ) -> Notification:
     """Build a mention/reply notification for the guild agent, verbatim."""
-    channel_name = _channel_name(bot, state)
+    channel_name = _notification_channel_name(bot, state.channel_id)
     mention_ids = getattr(message, "user_mentions_ids", None) or ()
     if bot_user_id in {str(mention_id) for mention_id in mention_ids}:
         return mention_notification(
@@ -2107,7 +2169,7 @@ async def on_guild_message(event: hikari.GuildMessageCreateEvent) -> None:
                     until=datetime.now(UTC) + timedelta(seconds=ACTIVE_WINDOW_SECONDS),
                     created_at=datetime.now(UTC),
                     channel_id=state.channel_id,
-                    channel_name=_channel_name(run.bot, state),
+                    channel_name=_notification_channel_name(run.bot, state.channel_id),
                 ),
             )
         state.active_until = now + ACTIVE_WINDOW_SECONDS
@@ -2142,7 +2204,7 @@ async def on_guild_message(event: hikari.GuildMessageCreateEvent) -> None:
             new_post_notification(
                 converted,
                 channel_id=state.channel_id,
-                channel_name=_channel_name(run.bot, state),
+                channel_name=_notification_channel_name(run.bot, state.channel_id),
             ),
         )
         state.pending_new_post_ids.add(converted.id)
@@ -2240,7 +2302,7 @@ async def on_guild_reaction(event: hikari.GuildReactionAddEvent) -> None:
             message_preview=_reaction_preview(message, str(me.id)),
             created_at=datetime.now(UTC),
             channel_id=str(event.channel_id),
-            channel_name=_channel_name_for_id(run.bot, str(event.channel_id)),
+            channel_name=_notification_channel_name(run.bot, str(event.channel_id)),
         ),
     )
     # Same review cadence as a plain message: buffer for the watcher, and
@@ -2359,7 +2421,9 @@ async def _compact_idle_guild(
                 return "written since"
         # The summarising model never reads someone who opted out (#100).
         # What Discord confirms is rebuilt first, as on a wake.
-        history = await _history_rechecked_through_discord(run.bot, history)
+        history = await _history_rechecked_through_discord(
+            run.bot, guild_id, history
+        )
         history = blank_proactive_messages(history)
         if is_summary_only(history):
             await store.forget_idle(guild_id)
@@ -2604,7 +2668,7 @@ async def _recover_channels(run: ProactiveRuntime) -> None:
                     missed=missed,
                     created_at=datetime.now(UTC),
                     channel_id=state.channel_id,
-                    channel_name=_channel_name(run.bot, state),
+                    channel_name=_notification_channel_name(run.bot, state.channel_id),
                 ),
             )
             logger.info(
@@ -2634,7 +2698,7 @@ async def _wake_for_enabled_channel(
         channel_enabled_notification(
             created_at=datetime.now(UTC),
             channel_id=channel_id,
-            channel_name=_channel_name_for_id(run.bot, channel_id),
+            channel_name=_notification_channel_name(run.bot, channel_id),
         ),
     )
 
@@ -2714,7 +2778,7 @@ async def _apply_control_command(
             until=until,
             created_at=now,
             channel_id=command.channel_id,
-            channel_name=_channel_name_for_id(run.bot, command.channel_id),
+            channel_name=_notification_channel_name(run.bot, command.channel_id),
         ),
     )
 
