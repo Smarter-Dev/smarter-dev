@@ -14,6 +14,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
 from smarter_dev.bot.proactive.transcript import (
     render_transcript_line,
     speaker_tags,
@@ -68,12 +69,26 @@ class ChannelEnvironment:
         self, messages: list[ChannelMessage], *, attachment_urls: bool = True
     ) -> str:
         """Transcript lines with speaker tags stable across the whole wake."""
-        return "\n".join(
-            render_transcript_line(
-                m.to_record(), self._tags, attachment_urls=attachment_urls
-            )
-            for m in messages
-        ) or "(no messages)"
+        return self.render_ledgered(messages, attachment_urls=attachment_urls).text
+
+    def render_ledgered(
+        self, messages: list[ChannelMessage], *, attachment_urls: bool = True
+    ) -> LedgeredText:
+        """The transcript and its ledger: one segment per message, carrying
+        that message's privacy facts (none for a placeholder)."""
+        if not messages:
+            return LedgeredText.plain("(no messages)")
+        return LedgeredText.from_parts(
+            [
+                (
+                    render_transcript_line(
+                        message.to_record(), self._tags, attachment_urls=attachment_urls
+                    ),
+                    message.privacy_facts(),
+                )
+                for message in messages
+            ]
+        )
 
 
 @dataclass

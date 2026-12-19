@@ -184,7 +184,7 @@ async def blocked_member_names(
     names.update(
         username.strip().casefold()
         for user_id, username in result
-        if username and gate.is_blocked(user_id)
+        if username and gate.is_opted_out(user_id)
     )
     return frozenset(name for name in names if name)
 

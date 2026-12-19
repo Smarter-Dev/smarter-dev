@@ -40,6 +40,7 @@ from smarter_dev.web.handler_fire_context import load_fire_context
 from smarter_dev.web.handler_fire_payloads import HandlerFirePayload
 from smarter_dev.web.handler_memory import persist_handler_memory
 from smarter_dev.web.handler_notify import notify_handler_error
+from smarter_dev.web.handler_trigger_authors import trigger_author_ids
 from smarter_dev.web.handler_recurrence import RECURRING_CHAINS
 from smarter_dev.web.handler_run_audit import EXPIRED_CONTEXT_ERROR
 from smarter_dev.web.handler_run_audit import record_completed_run, record_skipped_run
@@ -230,6 +231,7 @@ async def _run_handler_fire(payload: HandlerFirePayload, context: WorkerContext)
             handler_id,
             result.memory,
             changed=result.memory_changed,
+            trigger_author_ids=trigger_author_ids(trigger_context_at_fire),
         )
         await session.commit()
 

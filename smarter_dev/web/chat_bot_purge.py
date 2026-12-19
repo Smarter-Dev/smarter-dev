@@ -88,6 +88,7 @@ from smarter_dev.web.models import ChatBotBlockedUser
 from smarter_dev.web.models import ChatBotBlockedUsersRevision
 from smarter_dev.web.models import ChatBotOptIn
 from smarter_dev.web.models import ChatBotPurgeRequest
+from smarter_dev.web.models import ChatBotReplyMentionSetting
 from smarter_dev.web.models import ProactiveAgentHistory
 from smarter_dev.web.models import ProactiveChannelSettings
 from smarter_dev.web.models import ProactiveRecipe
@@ -159,6 +160,12 @@ async def add_blocked_user(
     await session.execute(
         delete(ChatBotOptIn).where(ChatBotOptIn.discord_user_id == discord_user_id)
     )
+    # Blocked outright, "replies and mentions only" is moot too.
+    await session.execute(
+        delete(ChatBotReplyMentionSetting).where(
+            ChatBotReplyMentionSetting.discord_user_id == discord_user_id
+        )
+    )
     added = await session.execute(
         insert(ChatBotBlockedUser)
         .values(discord_user_id=discord_user_id, source=source)
@@ -192,7 +199,20 @@ async def bump_block_list_revision(session: AsyncSession) -> int:
     return int(revision)
 
 
-async def read_blocked_users(session: AsyncSession) -> BlockedUsers:
+LEGACY_VISIBILITY_VERSION = 1
+REPLY_MENTION_VISIBILITY_VERSION = 2
+
+
+async def read_blocked_users(
+    session: AsyncSession, *, visibility_version: int = LEGACY_VISIBILITY_VERSION
+) -> BlockedUsers:
+    """The block list as a runtime reads it.
+
+    ``visibility_version=2`` adds the people on "replies and mentions only"
+    and their every-message cutoffs. An older reader cannot tell a mention
+    from an aside, so it gets those people as blocked outright, and for
+    anyone with both cutoffs the later one.
+    """
     # Revision first: if a block commits between the two reads, the list is
     # newer than its revision (safe) rather than older (a runtime would report
     # enforcing a revision whose user it is still reading).
@@ -203,14 +223,43 @@ async def read_blocked_users(session: AsyncSession) -> BlockedUsers:
             select(ChatBotOptIn.discord_user_id, ChatBotOptIn.read_from)
         )
     ).all()
+    settings = (
+        await session.execute(
+            select(
+                ChatBotReplyMentionSetting.discord_user_id,
+                ChatBotReplyMentionSetting.replies_and_mentions_only,
+                ChatBotReplyMentionSetting.all_from,
+            )
+        )
+    ).all()
     blocked = set(user_ids)
+    read_from = {
+        user_id: _utc(moment) for user_id, moment in opted_in if user_id not in blocked
+    }
+    directed_only = sorted(
+        user_id for user_id, only, _ in settings if only and user_id not in blocked
+    )
+    all_from = {
+        user_id: _utc(moment)
+        for user_id, only, moment in settings
+        if not only and moment is not None and user_id not in blocked
+    }
+    if visibility_version >= REPLY_MENTION_VISIBILITY_VERSION:
+        return BlockedUsers(
+            revision=revision,
+            user_ids=sorted(user_ids),
+            read_from=read_from,
+            directed_only_user_ids=directed_only,
+            all_from=all_from,
+        )
+    legacy_blocked = blocked | set(directed_only)
     return BlockedUsers(
         revision=revision,
-        user_ids=sorted(user_ids),
+        user_ids=sorted(legacy_blocked),
         read_from={
-            user_id: _utc(read_from)
-            for user_id, read_from in opted_in
-            if user_id not in blocked
+            user_id: max(read_from.get(user_id, moment), all_from.get(user_id, moment))
+            for user_id, moment in {**read_from, **all_from}.items()
+            if user_id not in legacy_blocked
         },
     )
 

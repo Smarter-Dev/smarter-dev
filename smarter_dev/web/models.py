@@ -6499,6 +6499,29 @@ class ChatBotOptIn(Base):
     read_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class ChatBotReplyMentionSetting(Base):
+    """A person's "replies and mentions only" setting for the AI assistant.
+
+    ``replies_and_mentions_only`` true: both runtimes read only the person's
+    messages that @mention the bot or reply to one of the bot's messages; every
+    other message of theirs reads as ``[BLOCKED BY USER]``.
+
+    ``all_from`` is set when the person goes back from that setting to every
+    message: their ordinary messages written before it stay hidden, so
+    widening the setting never shows a message that was hidden. Only the
+    Discord user id, a flag and a time are stored. Being on the block list
+    (an opt-out or a deletion) removes the row.
+    """
+
+    __tablename__ = "chat_bot_reply_mention_settings"
+
+    discord_user_id: Mapped[str] = mapped_column(String(22), primary_key=True)
+    replies_and_mentions_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    all_from: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class ChatBotPurgeRequest(Base):
     """An admin's request to remove one Discord user from the chat bot.
 

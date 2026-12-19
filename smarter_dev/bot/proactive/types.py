@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from smarter_dev.bot.proactive.message_privacy import MessageFacts
 from smarter_dev.bot.proactive.timestamps import utc_timestamp
 
 
@@ -80,6 +81,10 @@ class ChannelMessage:
     # answer them, so previews of it (reply and reaction notifications) are
     # dropped. In memory only, never rendered.
     replies_to_blocked: bool = False
+    # From Discord's metadata (privacy.addressed.addressed_to_bot): a real
+    # mention of the bot's own id or a direct reply to a message it wrote.
+    # A member on "replies and mentions only" is read only through these.
+    addressed_to_bot: bool = False
 
     @classmethod
     def from_record(cls, record: dict) -> ChannelMessage:
@@ -104,6 +109,19 @@ class ChannelMessage:
                 for attachment in record.get("attachments", ())
             ),
             blocked=bool(record.get("blocked", False)),
+            addressed_to_bot=bool(record.get("addressed_to_bot", False)),
+        )
+
+    def privacy_facts(self) -> tuple[MessageFacts, ...]:
+        """This message's facts for a ledger; none for a placeholder."""
+        if self.blocked:
+            return ()
+        return (
+            MessageFacts(
+                message_id=self.id,
+                author_id=self.author_id,
+                addressed=self.addressed_to_bot,
+            ),
         )
 
     def to_record(self) -> dict:
@@ -130,6 +148,8 @@ class ChannelMessage:
         }
         if self.blocked:
             record["blocked"] = True
+        else:
+            record["addressed_to_bot"] = self.addressed_to_bot
         return record
 
 

@@ -46,6 +46,7 @@ async def test_opt_out_and_back_in_round_trips_and_bumps_the_revision(db_session
         "opted_out": False,
         "source": None,
         "revision": 0,
+        "visibility": "all",
     }
 
     state = await opt_out(db_session, _KAI)
@@ -138,13 +139,23 @@ def test_the_api_reads_sets_and_clears_with_the_id_in_the_body(unguarded_client)
         "/api/privacy/opt-out", json={"discord_user_id": _KAI, "opted_out": True}
     )
     assert changed.status_code == 200
-    assert changed.json() == {"opted_out": True, "source": "opt_out", "revision": 1}
+    assert changed.json() == {
+        "opted_out": True,
+        "source": "opt_out",
+        "revision": 1,
+        "visibility": "opted_out",
+    }
     assert client.get("/api/privacy/blocked-users").json()["user_ids"] == [_KAI]
 
     cleared = client.put(
         "/api/privacy/opt-out", json={"discord_user_id": _KAI, "opted_out": False}
     )
-    assert cleared.json() == {"opted_out": False, "source": None, "revision": 2}
+    assert cleared.json() == {
+        "opted_out": False,
+        "source": None,
+        "revision": 2,
+        "visibility": "all",
+    }
     listing = client.get("/api/privacy/blocked-users").json()
     assert listing["user_ids"] == [] and list(listing["read_from"]) == [_KAI]
 

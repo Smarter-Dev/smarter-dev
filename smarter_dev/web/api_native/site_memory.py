@@ -167,7 +167,7 @@ async def _member_gate(session: AsyncSession, user_id: str) -> OptOutGate:
         )
         .limit(1)
     )
-    if gate.is_blocked(user_id) or purge is not None:
+    if gate.is_opted_out(user_id) or purge is not None:
         raise plain_error(404, "Member memory not found")
     return gate
 

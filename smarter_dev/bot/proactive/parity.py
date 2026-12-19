@@ -39,6 +39,7 @@ from smarter_dev.bot.proactive.agent import fetch_channel_env
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.environment import WakeActions
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
 
 
 @dataclass(kw_only=True)
@@ -62,7 +63,11 @@ class ProactiveDeps(ChatDeps):
     request_mode: Callable[[str, str, int], str] | None = None
     # The guild consumer's is async: it reads a forum post's own settings
     # before letting the agent act there (#248).
-    drain_notifications: Callable[[], str | Awaitable[str]] | None = None
+    drain_notifications: (
+        Callable[[], str | LedgeredText | Awaitable[str | LedgeredText]] | None
+    ) = None
+    # The wake brief's ledger; see AgentDeps.brief_ledger.
+    brief_ledger: LedgeredText | None = None
     resolved_channel_envs: dict[str, ChannelEnvironment] = field(
         default_factory=dict, init=False, repr=False
     )

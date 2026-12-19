@@ -34,12 +34,20 @@ from pydantic_ai.messages import TextPart
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.messages import UserPromptPart
 
+from smarter_dev.bot.privacy.attribution import MEMORY_NOTE_PREFIX
 from smarter_dev.bot.privacy.attribution import attributed_line
 from smarter_dev.bot.privacy.attribution import is_transcript_line
 from smarter_dev.bot.privacy.blocked_users import BLOCKED_PLACEHOLDER
 from smarter_dev.bot.privacy.blocked_users import BlockedUsersCache
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
+from smarter_dev.bot.proactive.message_privacy import LEDGER_KEY
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
+from smarter_dev.bot.proactive.message_privacy import TextSegment
+from smarter_dev.bot.proactive.message_privacy import ledger_from_metadata
+from smarter_dev.bot.proactive.message_privacy import ledger_matches
+from smarter_dev.bot.proactive.message_privacy import ledger_part_index
+from smarter_dev.bot.proactive.message_privacy import segment_hidden
 
 __all__ = [
     "BLOCKED_PLACEHOLDER",
@@ -47,6 +55,8 @@ __all__ = [
     "blank_model_messages",
     "blank_proactive_messages",
     "blank_transcript_text",
+    "checked_ledgered_text",
+    "filter_ledgered_text",
     "redact",
     "refuses",
 ]
@@ -72,27 +82,56 @@ _CHAT_MESSAGE = re.compile(
     r'^<message\b[^>\n]*? user-id="(?P<uid>[0-9]{1,22})"[^>\n]*>\n.*?\n</message>$',
     re.MULTILINE | re.DOTALL,
 )
-_REPLY_TO_USER = re.compile(r'\breply-to-user-id="(?P<uid>[0-9]{1,22})"')
+_MESSAGE_ID = re.compile(r' id="(?P<id>[0-9]{1,22})"')
+_REPLY_TO = re.compile(r' reply-to="(?P<id>[0-9]{1,22})"')
+_REPLY_TO_USER = re.compile(r' reply-to-user-id="(?P<uid>[0-9]{1,22})"')
 _REPLY_TO_NAME = re.compile(r' reply-to-username="[^"\n]*"')
+# The renderer's own flags for a message addressed to the bot. Attribute
+# values are XML-escaped, so a name or nickname cannot spell one out.
+_ADDRESSED_TO_BOT = re.compile(r' (?:mentions-bot|reply-to-self)="true"')
+_REPLIED_TO_FILE = re.compile(r'^<attachment\b[^>\n]* on-message="[0-9]{1,22}"[^>\n]*/>\n', re.MULTILINE)
+
+
+def _attribute(pattern: re.Pattern[str], open_tag: str, group: str) -> str | None:
+    match = pattern.search(open_tag)
+    return None if match is None else match[group]
 
 
 def blank_chat_text(text: str, blocked: BlockedUsersCache | None = None) -> str:
-    """Rendered chat input with every blocked author's ``<message>`` turned
-    into the placeholder, and every other mention of a blocked id redacted.
+    """Rendered chat input with every hidden ``<message>`` turned into the
+    placeholder, and every other mention of an opted-out id redacted.
+
+    A message is hidden by the rule :meth:`BlockedUsersCache.is_blocked`
+    applies to live messages, with "addressed to the bot" read from the
+    renderer's ``mentions-bot`` and ``reply-to-self`` flags, so a member on
+    "replies and mentions only" keeps those messages on every read. A reply
+    to a hidden message keeps its words, loses the files it carried over
+    from that message and, when that author opted out, their name.
 
     For text about to be stored (chat history, compaction summaries) or read
-    back from a store written before the person opted out.
+    back from a store written before the setting changed.
     """
     blocked = blocked or get_blocked_users()
 
     def message(match: re.Match[str]) -> str:
-        if blocked.is_blocked(match["uid"]):
+        open_tag, _, rest = match[0].partition("\n")
+        if blocked.is_blocked(
+            match["uid"],
+            _attribute(_MESSAGE_ID, open_tag, "id"),
+            directed=_ADDRESSED_TO_BOT.search(open_tag) is not None,
+        ):
             return BLOCKED_PLACEHOLDER
-        reply = _REPLY_TO_USER.search(match[0].partition("\n")[0])
-        if reply is not None and blocked.is_blocked(reply["uid"]):
-            # A reply to them keeps its words but not their name.
-            return _REPLY_TO_NAME.sub("", match[0], count=1)
-        return match[0]
+        replied_to_author = _attribute(_REPLY_TO_USER, open_tag, "uid")
+        if replied_to_author is None or not blocked.is_blocked(
+            replied_to_author, _attribute(_REPLY_TO, open_tag, "id")
+        ):
+            return match[0]
+        # Whether the replied-to message was addressed to the bot is not
+        # recorded here, so its files go whenever its author could be hidden.
+        rest = _REPLIED_TO_FILE.sub("", rest)
+        if blocked.is_opted_out(replied_to_author):
+            open_tag = _REPLY_TO_NAME.sub("", open_tag, count=1)
+        return f"{open_tag}\n{rest}"
 
     if "<message" in text:
         text = _CHAT_MESSAGE.sub(message, text)
@@ -174,17 +213,174 @@ def blank_model_messages(
     )
 
 
+def filter_ledgered_text(
+    text: str, segments: tuple[TextSegment, ...], blocked: BlockedUsersCache
+) -> LedgeredText | None:
+    """``text`` with every segment the current list hides turned into one
+    placeholder line, and blocked ids redacted from the rest.
+
+    A hidden segment's ledger entry loses its message facts, so the hidden
+    ids leave the metadata too. None when the ledger does not describe the
+    text; the caller then reads it as text stored without a ledger.
+    """
+    if not segments or not ledger_matches(text, segments):
+        return None
+    lines = text.split("\n")
+    kept_lines: list[str] = []
+    kept_segments: list[TextSegment] = []
+    start = 0
+    for segment in segments:
+        segment_lines = lines[start : start + segment.lines]
+        start += segment.lines
+        if segment_hidden(blocked, segment):
+            kept_lines.append(BLOCKED_PLACEHOLDER)
+            kept_segments.append(TextSegment(lines=1, messages=()))
+            continue
+        kept_lines.extend(redact_blocked_mentions(line, blocked) for line in segment_lines)
+        kept_segments.append(segment)
+    return LedgeredText(text="\n".join(kept_lines), segments=tuple(kept_segments))
+
+
+def checked_ledgered_text(
+    ledgered: LedgeredText, blocked: BlockedUsersCache | None = None
+) -> LedgeredText:
+    """A text built this moment, checked against the current list before a
+    model reads it: a notification queued before a member changed their
+    choice is read by the choice they hold now."""
+    blocked = blocked or get_blocked_users()
+    checked = filter_ledgered_text(ledgered.text, ledgered.segments, blocked)
+    if checked is None:
+        raise ValueError("a ledger built with its text must describe it")
+    return checked
+
+
+# Unledgered proactive parts that are summaries of members' messages, not
+# transcript lines: nothing in them names the messages they came from.
+_SUMMARY_TOOLS = frozenset({"skim_messages", "read_notifications"})
+
+
+def _without_ledger(metadata: Any) -> Any:
+    """``metadata`` without a ledger that no longer describes its text; the
+    text is read as stored without one from then on."""
+    if not isinstance(metadata, dict) or LEDGER_KEY not in metadata:
+        return metadata
+    rest = {key: value for key, value in metadata.items() if key != LEDGER_KEY}
+    return rest or None
+
+
+def _unledgered_member_text(
+    content: Any, blocked: BlockedUsersCache, *, summary: bool
+) -> Any:
+    """A member-bearing part stored without a ledger, read the strict way.
+
+    Transcript lines from a member on "replies and mentions only" are hidden
+    (nothing stored says they were addressed to the bot). A summary or a
+    brief cannot be checked line by line, so it is withheld whole while any
+    member holds that choice.
+    """
+    if summary and blocked.has_selective_members:
+        return BLOCKED_PLACEHOLDER
+    return _blank_content(content, lambda text: blank_transcript_text(text, blocked))
+
+
+def _is_memory_note(part: UserPromptPart) -> bool:
+    return isinstance(part.content, str) and part.content.startswith(MEMORY_NOTE_PREFIX)
+
+
+def _checked_request(message: ModelRequest, blocked: BlockedUsersCache) -> ModelRequest:
+    request_metadata = message.metadata
+    brief_index = ledger_part_index(request_metadata)
+    parts = []
+    for index, part in enumerate(message.parts):
+        if isinstance(part, SystemPromptPart):
+            parts.append(
+                replace(
+                    part,
+                    content=_blank_content(
+                        part.content, lambda text: redact_blocked_mentions(text, blocked)
+                    ),
+                )
+            )
+            continue
+        if not isinstance(part, UserPromptPart | ToolReturnPart):
+            parts.append(part)
+            continue
+        if index == brief_index:
+            kept = _ledgered(part.content, request_metadata, blocked)
+            if kept is not None:
+                parts.append(replace(part, content=kept.text))
+                request_metadata = {**request_metadata, **kept.request_metadata(index)}
+                continue
+            request_metadata = _without_ledger(request_metadata)
+        if isinstance(part, ToolReturnPart):
+            kept = _ledgered(part.content, part.metadata, blocked)
+            if kept is not None:
+                parts.append(
+                    replace(part, content=kept.text, metadata={**part.metadata, **kept.metadata()})
+                )
+                continue
+            parts.append(
+                replace(
+                    part,
+                    content=_unledgered_member_text(
+                        part.content, blocked, summary=part.tool_name in _SUMMARY_TOOLS
+                    ),
+                    metadata=_without_ledger(part.metadata),
+                )
+            )
+            continue
+        parts.append(
+            replace(
+                part,
+                content=_unledgered_member_text(
+                    part.content, blocked, summary=not _is_memory_note(part)
+                ),
+            )
+        )
+    return replace(message, parts=parts, metadata=request_metadata)
+
+
+def _ledgered(
+    content: Any, metadata: Any, blocked: BlockedUsersCache
+) -> LedgeredText | None:
+    """A part's text filtered by its ledger; None when it has no ledger that
+    describes its text."""
+    segments = ledger_from_metadata(metadata)
+    if segments is None or not isinstance(content, str):
+        return None
+    return filter_ledgered_text(content, segments, blocked)
+
+
 def blank_proactive_messages(
     messages: list[ModelMessage], blocked: BlockedUsersCache | None = None
 ) -> list[ModelMessage]:
-    """:func:`blank_model_messages` for the proactive agent's history, whose
-    member input is transcript lines rather than ``<message>`` tags."""
+    """A copy of the proactive agent's stored history checked against the
+    current list, message by message.
+
+    A part stored with a ``message_privacy`` ledger (a tool return's own
+    metadata, or the wake brief's on its request) keeps every message the
+    list allows, so a member on "replies and mentions only" keeps their
+    mentions and replies to the bot, and loses the rest as one placeholder
+    line each. A part stored without one is read the strict way
+    (:func:`_unledgered_member_text`). The agent's replies have blocked ids
+    redacted. Used before a history is written and when it is read back.
+    """
     blocked = blocked or get_blocked_users()
-    return _blank_messages(
-        messages,
-        lambda text: blank_transcript_text(text, blocked),
-        lambda text: redact_blocked_mentions(text, blocked),
-    )
+    checked: list[ModelMessage] = []
+    for message in messages:
+        if isinstance(message, ModelRequest):
+            checked.append(_checked_request(message, blocked))
+        elif isinstance(message, ModelResponse):
+            checked.append(
+                _blank_messages(
+                    [message],
+                    lambda text: blank_transcript_text(text, blocked),
+                    lambda text: redact_blocked_mentions(text, blocked),
+                )[0]
+            )
+        else:
+            checked.append(message)
+    return checked
 
 
 def without_blocked_lines(text: str | None) -> str | None:

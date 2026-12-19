@@ -174,6 +174,14 @@ class BlockedUsers(BaseModel):
     # People who opted back in (#92): their messages written before the time
     # stay hidden. Never holds someone in ``user_ids``.
     read_from: dict[Snowflake, AwareDatetime] = Field(default_factory=dict)
+    # Served only to readers asking for ``visibility_version=2``; empty from
+    # an older server. People on "replies and mentions only": only their
+    # messages that @mention the bot or reply to one of its messages may be
+    # read. Never holds someone in ``user_ids``.
+    directed_only_user_ids: list[Snowflake] = Field(default_factory=list)
+    # People who went back from "replies and mentions only" to every message:
+    # their other messages written before the time stay hidden.
+    all_from: dict[Snowflake, AwareDatetime] = Field(default_factory=dict)
 
 
 _ASCII_NAME = re.compile(r"[a-z0-9_ ]+")

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Iterable
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,12 +102,19 @@ async def persist_handler_memory(
     memory: dict,
     *,
     changed: bool,
+    trigger_author_ids: Iterable[str] = (),
 ) -> None:
     """Save a fire's memory back onto its handler row, if the fire changed it.
 
     A fire that never touched memory — the common message-handler path — costs
     nothing here: no row is loaded and no UPDATE is emitted. A handler deleted
     mid-fire simply has nowhere to save to.
+
+    ``trigger_author_ids`` are the people the fire's trigger came from. When
+    the gate refuses one of them (opted out, or "replies and mentions only"
+    with no evidence the message was addressed to the bot), nothing the fire
+    wrote is kept: the script may have copied their message text, which
+    carries no id to scrub.
     """
     if not changed:
         return
@@ -114,4 +122,6 @@ async def persist_handler_memory(
     if record is not None:
         # Nothing new about someone who opted out of the AI assistant (#100).
         gate = await load_gate(session)
+        if gate.refuses(*trigger_author_ids):
+            return
         record.memory = gate.scrub_memory(memory, record.memory)

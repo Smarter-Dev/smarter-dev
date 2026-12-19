@@ -204,7 +204,9 @@ async def test_service_calls_the_two_endpoints():
     assert (await service.fetch_blocked_users()).revision == 1
     assert await service.post_purge_ack("run-1", ack) is True
 
-    client.get.assert_awaited_once_with("/privacy/blocked-users")
+    client.get.assert_awaited_once_with(
+        "/privacy/blocked-users", params={"visibility_version": 2}
+    )
     path = client.post.await_args.args[0]
     assert path == "/privacy/purges/run-1/acks"
     assert client.post.await_args.kwargs["json_data"]["component"] == "bot"

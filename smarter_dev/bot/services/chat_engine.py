@@ -31,6 +31,7 @@ import re
 import uuid
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -76,6 +77,7 @@ from smarter_dev.bot.agents.response_fitting import fit_writer_message
 from smarter_dev.bot.agents.response_fitting import split_for_discord
 from smarter_dev.bot.agents.writer_agent import build_writer_prompt
 from smarter_dev.bot.agents.writer_agent import get_writer_agent
+from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
 from smarter_dev.bot.privacy.gate import blank_model_messages
@@ -515,11 +517,12 @@ class ChannelEngine:
                 self.queue.clear()
             # Messages queued before their author was blocked never turn into
             # model input (and a blocked trigger never starts a turn).
-            drained = [m for m in drained if not _author_blocked(blocked, m)]
+            bot_user_id = _bot_user_id(self.bot)
+            drained = [m for m in drained if not _author_blocked(blocked, m, bot_user_id)]
             if (
                 first_activation
                 and self.activation_message is not None
-                and _author_blocked(blocked, self.activation_message)
+                and _author_blocked(blocked, self.activation_message, bot_user_id)
             ):
                 logger.info(
                     "Chat activation in channel %s dropped: blocked author",
@@ -2033,10 +2036,12 @@ class ChannelEngine:
         # Grounding is optional context: a blocked author's message is
         # dropped from it entirely.
         blocked = get_blocked_users()
+        bot_user_id = _bot_user_id(self.bot)
+        known_author_ids = {message.id: message.author.id for message in fetched}
         return [
             self._to_gate_message(message)
             for message in fetched
-            if not _author_blocked(blocked, message)
+            if not _author_blocked(blocked, message, bot_user_id, known_author_ids)
         ]
 
     async def _fetch_gate_channel_name(self) -> str | None:
@@ -2418,10 +2423,11 @@ _DIGIT_RUN = re.compile(r"[0-9]{15,22}")
 
 
 def _event_involves_blocked(event: Any, blocked: Any) -> bool:
-    """A guild event whose target or actor is blocked, or whose text holds a
-    blocked id as a digit run."""
+    """A guild event whose target or actor opted out, or whose text holds an
+    opted-out id as a digit run. An event is about a person, not a message
+    they wrote, so "replies and mentions only" does not hide it."""
     for user_id in (event.target_user_id, event.actor_user_id):
-        if user_id and blocked.is_blocked(user_id):
+        if user_id and blocked.is_opted_out(user_id):
             return True
     texts = (
         event.summary,
@@ -2431,18 +2437,35 @@ def _event_involves_blocked(event: Any, blocked: Any) -> bool:
         event.channel_name,
     )
     return any(
-        blocked.is_blocked(run)
+        blocked.is_opted_out(run)
         for text in texts
         if text
         for run in _DIGIT_RUN.findall(text)
     )
 
 
-def _author_blocked(blocked: Any, message: Any) -> bool:
-    """Whether a hikari message's author is on the blocked-users list."""
+def _bot_user_id(bot: Any) -> int | None:
+    """The bot's own user id, or None before the gateway has reported it."""
+    get_me = getattr(bot, "get_me", None)
+    me = get_me() if get_me is not None else None
+    return None if me is None else me.id
+
+
+def _author_blocked(
+    blocked: Any,
+    message: Any,
+    bot_user_id: int | None,
+    known_author_ids: Mapping[int, int] | None = None,
+) -> bool:
+    """Whether a hikari message is hidden from the model: its author opted
+    out, or is on "replies and mentions only" and it is not addressed to the
+    bot (``known_author_ids`` resolves a reply Discord sent without its
+    target)."""
     author = getattr(message, "author", None)
     return author is not None and blocked.is_blocked(
-        getattr(author, "id", None), getattr(message, "id", None)
+        getattr(author, "id", None),
+        getattr(message, "id", None),
+        directed=addressed_to_bot(message, bot_user_id, known_author_ids),
     )
 
 

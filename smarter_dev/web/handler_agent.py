@@ -40,6 +40,7 @@ from smarter_dev.shared.model_router import model_settings_for
 from smarter_dev.shared.redis_client import get_redis_client
 from smarter_dev.shared.usage_meter import UsageMeter
 from smarter_dev.web.handler_budget import HandlerBudget
+from smarter_dev.web.handler_trigger_authors import trigger_author_ids
 from smarter_dev.web.media_read import media_meter
 from smarter_dev.web.media_read import read_url
 from smarter_dev.web.research_tools import brave_search
@@ -187,19 +188,6 @@ async def run_gathering_agent(
 # Neutral on purpose: scripts often post the agent's answer publicly, and it
 # must not say who opted out.
 GATHERING_REFUSED = "The AI agent is not available for this event."
-# The trigger-context fields (``bot/plugins/handler_events.py``) that name the
-# member whose action fired a handler: a message's author, a thread's creator,
-# a joining, leaving or updated member, a reaction's user, a slash-command
-# invoker.
-_TRIGGER_AUTHOR_FIELDS = (
-    "author_id",
-    "creator_id",
-    "member_id",
-    "reaction_user_id",
-    "interaction_user_id",
-)
-
-
 def gathering_agent_for(
     trigger_context: dict,
     session_factory: Callable[[], Any],
@@ -221,7 +209,7 @@ def gathering_agent_for(
 
         async with session_factory() as session:
             gate = await load_gate(session)
-        if gate.refuses(*(trigger_context.get(key) for key in _TRIGGER_AUTHOR_FIELDS)):
+        if gate.refuses(*trigger_author_ids(trigger_context)):
             return GATHERING_REFUSED
         return await run_gathering_agent(
             gate.redact(prompt), has_tools, budget, usage=usage

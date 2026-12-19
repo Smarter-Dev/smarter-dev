@@ -61,9 +61,11 @@ from smarter_dev.bot.forum_posts import post_info
 from smarter_dev.bot.forum_posts import thread_label
 from smarter_dev.bot.forum_posts import thread_title
 from smarter_dev.bot.plugins.admin_gate import is_admin
+from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
 from smarter_dev.bot.privacy.gate import blank_proactive_messages
+from smarter_dev.bot.privacy.gate import checked_ledgered_text
 from smarter_dev.bot.proactive.adapter import JEV_WATCHER_CONTEXT_SIZE
 from smarter_dev.bot.proactive.adapter import WATCHER_CONTEXT_SIZE
 from smarter_dev.bot.proactive.adapter import AgentConsumer
@@ -85,6 +87,7 @@ from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
 from smarter_dev.bot.proactive.history_store import HistoryUnreadable
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
 from smarter_dev.bot.proactive.history_store import oldest_verbatim_at
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
 from smarter_dev.bot.proactive.models import build_twopass_model
 from smarter_dev.bot.proactive.models import build_watcher_runner
 from smarter_dev.bot.proactive.models import resolve_agent_model_id
@@ -97,7 +100,7 @@ from smarter_dev.bot.proactive.notifications import mode_change_notification
 from smarter_dev.bot.proactive.notifications import new_post_notification
 from smarter_dev.bot.proactive.notifications import reaction_notification
 from smarter_dev.bot.proactive.notifications import recovery_notification
-from smarter_dev.bot.proactive.notifications import render_notifications
+from smarter_dev.bot.proactive.notifications import render_ledgered_notifications
 from smarter_dev.bot.proactive.notifications import reply_notification
 from smarter_dev.bot.proactive.parity import ProactiveDeps
 from smarter_dev.bot.proactive.parity import build_proactive_agent
@@ -174,6 +177,10 @@ EXECUTION_MODE_ENV_VAR = "PROACTIVE_AGENT_EXECUTION_MODE"
 EXTERNAL_GUILDS_ENV_VAR = "PROACTIVE_AGENT_EXTERNAL_GUILD_IDS"
 SHADOW_GUILDS_ENV_VAR = "PROACTIVE_AGENT_SHADOW_GUILD_IDS"
 EMBEDDED_GUILDS_ENV_VAR = "PROACTIVE_AGENT_EMBEDDED_GUILD_IDS"
+# On: watcher summaries name every message they were written from on the
+# wire, so the agent worker can check them against members' privacy choices.
+# Off by default until every worker accepts the field.
+SEND_SOURCE_MESSAGE_IDS_ENV_VAR = "PROACTIVE_SEND_SOURCE_MESSAGE_IDS"
 EMBEDDED_EXECUTION_MODE = "embedded"
 SHADOW_EXECUTION_MODE = "shadow"
 EXTERNAL_EXECUTION_MODE = "external"
@@ -207,6 +214,11 @@ class ChannelTypeUnknownError(RuntimeError):
 
 def _guild_id_set(raw: str) -> set[str]:
     return {value.strip() for value in raw.split(",") if value.strip()}
+
+
+def _env_flag(name: str) -> bool:
+    """True when the environment variable ``name`` is set to an "on" value."""
+    return os.getenv(name, "").strip().lower() in {"1", "true", "on", "yes"}
 
 
 def compute_fire_delay(
@@ -394,18 +406,30 @@ async def load_memory_block(run: ProactiveRuntime, guild_id: str) -> str:
     )
 
 
-def channel_message_from_hikari(message) -> ChannelMessage:
+def channel_message_from_hikari(
+    message,
+    bot_user_id: str | None = None,
+    known_author_ids: dict[int, int] | None = None,
+) -> ChannelMessage:
     """Convert a hikari message (or a test stub) to the shared shape.
 
     The only door from Discord into the proactive pipeline, so the blocked-
     users list applies here: a blocked author's message becomes a placeholder
     with no id, author, text, reply, mentions or attachments; a reply to one
-    loses its reply marker, and ``<@id>`` mentions of a blocked user in
+    loses its reply marker, and ``<@id>`` mentions of an opted-out member in
     anyone's text are redacted.
+
+    A message that mentions the bot or replies to it (``bot_user_id``) is
+    marked addressed, which is all a "replies and mentions only" member's
+    message needs; the message it replies to is judged on its own. Without
+    ``bot_user_id`` nothing counts as addressed. ``known_author_ids`` maps
+    message ids to author ids fetched alongside, for a reply whose replied-to
+    message Discord left out.
     """
     author = message.author
     blocked = get_blocked_users()
-    if blocked.is_blocked(author.id, message.id):
+    addressed = addressed_to_bot(message, bot_user_id, known_author_ids)
+    if blocked.is_blocked(author.id, message.id, directed=addressed):
         return blocked_channel_message(message.created_at)
     member = getattr(message, "member", None)
     nickname = getattr(member, "nickname", None) if member else None
@@ -419,19 +443,17 @@ def channel_message_from_hikari(message) -> ChannelMessage:
     display = nickname or getattr(author, "global_name", None) or author.username
     referenced = getattr(message, "referenced_message", None)
     referenced_author = getattr(referenced, "author", None) if referenced else None
-    reply_to_id = (
-        str(referenced.id)
-        if referenced
-        and not (
-            referenced_author is not None
-            and blocked.is_blocked(referenced_author.id, referenced.id)
-        )
-        else None
+    referenced_hidden = referenced_author is not None and blocked.is_blocked(
+        referenced_author.id,
+        referenced.id,
+        directed=addressed_to_bot(referenced, bot_user_id, known_author_ids),
     )
+    reply_to_id = str(referenced.id) if referenced and not referenced_hidden else None
+    # Mentioning a member names the person: only a full opt-out hides that.
     mention_ids = tuple(
         str(mention_id)
         for mention_id in (getattr(message, "user_mentions_ids", None) or ())
-        if not blocked.is_blocked(mention_id)
+        if not blocked.is_opted_out(mention_id)
     )
     try:
         message_type = int(message.type)
@@ -452,10 +474,7 @@ def channel_message_from_hikari(message) -> ChannelMessage:
             if reply_to_id is not None and referenced_author is not None
             else None
         ),
-        replies_to_blocked=bool(
-            referenced_author is not None
-            and blocked.is_blocked(referenced_author.id, referenced.id)
-        ),
+        replies_to_blocked=referenced_hidden,
         mention_user_ids=mention_ids,
         mention_everyone=bool(getattr(message, "mentions_everyone", False)),
         attachment_count=len(attachments),
@@ -472,6 +491,7 @@ def channel_message_from_hikari(message) -> ChannelMessage:
             for attachment in attachments
             if isinstance(getattr(attachment, "url", None), str)
         ),
+        addressed_to_bot=addressed,
     )
 
 
@@ -479,15 +499,18 @@ def recheck_against_blocked_list(
     messages: list[ChannelMessage], blocked
 ) -> list[ChannelMessage]:
     """Drop messages whose author is blocked now and redact mentions of
-    blocked users that were added to the list after conversion."""
+    members who opted out after conversion. A message addressed to the bot
+    keeps its place for a "replies and mentions only" author."""
     rechecked: list[ChannelMessage] = []
     for message in messages:
-        if message.blocked or blocked.is_blocked(message.author_id, message.id):
+        if message.blocked or blocked.is_blocked(
+            message.author_id, message.id, directed=message.addressed_to_bot
+        ):
             continue
         content = redact_blocked_mentions(message.content, blocked)
         mentions = tuple(
             user_id for user_id in message.mention_user_ids
-            if not blocked.is_blocked(user_id)
+            if not blocked.is_opted_out(user_id)
         )
         reply_to_id = message.reply_to_id
         if message.reply_to_author_id and blocked.is_blocked(
@@ -644,6 +667,7 @@ class ProactiveRuntime:
         self.external_guild_ids = _guild_id_set(os.getenv(EXTERNAL_GUILDS_ENV_VAR, ""))
         self.shadow_guild_ids = _guild_id_set(os.getenv(SHADOW_GUILDS_ENV_VAR, ""))
         self.embedded_guild_ids = _guild_id_set(os.getenv(EMBEDDED_GUILDS_ENV_VAR, ""))
+        self.send_source_message_ids = _env_flag(SEND_SOURCE_MESSAGE_IDS_ENV_VAR)
         selections = (
             self.external_guild_ids,
             self.shadow_guild_ids,
@@ -845,6 +869,7 @@ class ProactiveRuntime:
             passive=passive,
             watcher_usage=watcher_usage,
             notification_id=notification_id,
+            send_source_message_ids=self.send_source_message_ids,
         )
         if destination == SHADOW_EXECUTION_MODE:
             await redis_queue.publish_shadow(envelope)
@@ -1059,12 +1084,32 @@ async def _fetch_history(
         stream = bot.rest.fetch_messages(channel_id, before=int(before_id))
     else:
         stream = bot.rest.fetch_messages(channel_id)
-    async for message in stream.limit(HISTORY_FETCH_LIMIT):
-        converted = channel_message_from_hikari(message)
+    raw = [message async for message in stream.limit(HISTORY_FETCH_LIMIT)]
+    bot_user_id = _bot_user_id(bot)
+    known_author_ids = _author_ids(raw)
+    for message in raw:
+        converted = channel_message_from_hikari(message, bot_user_id, known_author_ids)
         if converted.id not in exclude_ids:
             fetched.append(converted)
     fetched.reverse()
     return fetched
+
+
+def _bot_user_id(bot) -> str | None:
+    """The bot's own user id, or None before Discord has sent it (then no
+    message counts as addressed to the bot)."""
+    me = bot.get_me()
+    return str(me.id) if me else None
+
+
+def _author_ids(messages) -> dict[int, int]:
+    """Message id to author id for messages fetched together, so a reply
+    whose replied-to message Discord left out can still be attributed."""
+    return {
+        int(message.id): int(message.author.id)
+        for message in messages
+        if getattr(message, "author", None) is not None
+    }
 
 
 def _message_is_after_cursor(message: ChannelMessage, cursor: str | None) -> bool:
@@ -1587,13 +1632,14 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
         )
         return confirmation
 
-    async def drain_notifications() -> str:
+    async def drain_notifications() -> str | LedgeredText:
         items, dropped = state.queue.drain()
         if not items:
             return "No new notifications."
         for channel_id in dict.fromkeys(item.channel_id for item in items):
             await admit_post(channel_id)
-        return render_notifications(items, dropped)
+        # Checked as read, not as queued, by the list held now.
+        return checked_ledgered_text(render_ledgered_notifications(items, dropped))
 
     def deps_factory(**kwargs):
         # The tools check the very dicts dispatch and admission use, so a
@@ -1814,7 +1860,9 @@ def _engagement_notification(
         )
     referenced = getattr(message, "referenced_message", None)
     replied_to = (
-        channel_message_from_hikari(referenced) if referenced is not None else None
+        channel_message_from_hikari(referenced, bot_user_id)
+        if referenced is not None
+        else None
     )
     return reply_notification(
         converted,
@@ -1824,14 +1872,16 @@ def _engagement_notification(
     )
 
 
-def _reaction_preview(message) -> str:
-    """The reacted-to bot message, as the agent may see it: blocked ids
-    redacted, and nothing at all when it replied to a blocked member."""
+def _reaction_preview(message, bot_user_id: str | None) -> str:
+    """The reacted-to bot message, as the agent may see it: opted-out ids
+    redacted, and nothing at all when the message it replied to is hidden."""
     blocked = get_blocked_users()
     referenced = getattr(message, "referenced_message", None)
     referenced_author = getattr(referenced, "author", None) if referenced else None
     if referenced_author is not None and blocked.is_blocked(
-        referenced_author.id, getattr(referenced, "id", None)
+        referenced_author.id,
+        getattr(referenced, "id", None),
+        directed=addressed_to_bot(referenced, bot_user_id),
     ):
         return ""
     return redact_blocked_mentions(getattr(message, "content", "") or "", blocked)
@@ -1941,12 +1991,19 @@ async def _restore_active_window(
 async def on_guild_message(event: hikari.GuildMessageCreateEvent) -> None:
     if not event.author or event.author.is_bot or not event.guild_id:
         return
-    # A blocked author (or any author before the list has loaded) never
-    # reaches the watcher or the agent: no buffer entry, no wake, no reply.
-    if get_blocked_users().is_blocked(event.author.id):
-        return
     run = runtime
     if run is None:
+        return
+    bot_user_id = _bot_user_id(run.bot) or ""
+    # A blocked author (or any author before the list has loaded) never
+    # reaches the watcher or the agent: no buffer entry, no wake, no reply.
+    # A "replies and mentions only" member gets through only with a message
+    # that mentions the bot or replies to it.
+    if get_blocked_users().is_blocked(
+        event.author.id,
+        event.message.id,
+        directed=addressed_to_bot(event.message, bot_user_id or None),
+    ):
         return
     service = run.settings_service()
     if service is None:
@@ -1962,7 +2019,7 @@ async def on_guild_message(event: hikari.GuildMessageCreateEvent) -> None:
         return
     state = run.state_for(event.guild_id, event.channel_id)
     await _restore_active_window(run, state)
-    converted = channel_message_from_hikari(event.message)
+    converted = channel_message_from_hikari(event.message, bot_user_id or None)
     new_post = settings.forum_id is not None and str(event.message.id) == str(
         event.channel_id
     )
@@ -1983,8 +2040,6 @@ async def on_guild_message(event: hikari.GuildMessageCreateEvent) -> None:
     if run.uses_jev_batching:
         state.buffer_arrivals.append(now)
 
-    me = run.bot.get_me()
-    bot_user_id = str(me.id) if me else ""
     engaged = event_engages_bot(event.message, bot_user_id)
     if engaged:
         # A member engaged the bot: active ingest for a while, so the
@@ -2128,7 +2183,7 @@ async def on_guild_reaction(event: hikari.GuildReactionAddEvent) -> None:
             message_id=str(event.message_id),
             # Through the single door: blocked mentions redacted, and no
             # preview at all of a bot reply to a blocked member.
-            message_preview=_reaction_preview(message),
+            message_preview=_reaction_preview(message, str(me.id)),
             created_at=datetime.now(UTC),
             channel_id=str(event.channel_id),
             channel_name=_channel_name_for_id(run.bot, str(event.channel_id)),
@@ -2389,7 +2444,11 @@ async def _fetch_missed(
         return []
     fetched.sort(key=lambda message: int(message.id))
     cutoff = datetime.now(UTC) - timedelta(seconds=CATCHUP_MAX_AGE_SECONDS)
-    converted = [channel_message_from_hikari(m) for m in fetched]
+    bot_user_id = _bot_user_id(bot)
+    known_author_ids = _author_ids(fetched)
+    converted = [
+        channel_message_from_hikari(m, bot_user_id, known_author_ids) for m in fetched
+    ]
     return [
         m
         for m in converted

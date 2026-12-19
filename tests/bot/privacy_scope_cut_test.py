@@ -151,8 +151,12 @@ async def test_reaction_preview_redacts_and_drops_replies_to_blocked():
     )
     bot_note = SimpleNamespace(content=f"pinging <@{kai}> and nia", referenced_message=None)
 
-    assert proactive._reaction_preview(bot_reply_to_kai) == ""
-    assert proactive._reaction_preview(bot_note) == "pinging @[blocked user] and nia"
+    bot_user_id = "999999999999999999"
+    assert proactive._reaction_preview(bot_reply_to_kai, bot_user_id) == ""
+    assert (
+        proactive._reaction_preview(bot_note, bot_user_id)
+        == "pinging @[blocked user] and nia"
+    )
 
 
 def test_reply_notification_omits_a_bot_reply_to_a_blocked_member():

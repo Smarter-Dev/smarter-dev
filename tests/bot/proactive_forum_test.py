@@ -24,6 +24,7 @@ import pytest
 
 from smarter_dev.bot import forum_posts
 from smarter_dev.bot.plugins import proactive
+from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.proactive.agent import ToolBudget
 from smarter_dev.bot.proactive.environment import WakeActions
 from smarter_dev.bot.proactive.notifications import mention_notification
@@ -1596,6 +1597,34 @@ async def test_a_new_post_that_mentions_the_bot_wakes_it_once(forum_setup):
     assert "watcher_summary" not in kinds
 
 
+async def test_a_replies_and_mentions_only_members_mention_opener_wakes_it_once(
+    forum_setup,
+):
+    setup = _new_posts_forum(forum_setup)
+    get_blocked_users().load(2, [], directed_only_user_ids=["901"])
+
+    await proactive.on_guild_message(
+        _event(POST, _message(POST, content="<@999> help?", mentions=(999,)))
+    )
+
+    queued = setup.run.guild_state_for(GUILD).queue.items
+    [mention] = [n for n in queued if n.kind == "mention"]
+    assert "help?" in mention.body
+    assert "watcher_summary" not in [n.kind for n in queued]
+
+
+async def test_a_replies_and_mentions_only_members_plain_opener_is_never_read(
+    forum_setup,
+):
+    setup = _new_posts_forum(forum_setup)
+    get_blocked_users().load(2, [], directed_only_user_ids=["901"])
+
+    await proactive.on_guild_message(_event(POST, _message(POST, content="sort?")))
+
+    assert setup.run.guild_state_for(GUILD).queue.items == []
+    assert POST not in setup.run.channel_states
+
+
 async def test_a_post_with_its_own_row_does_not_take_the_forums_setting(forum_setup):
     setup = _new_posts_forum(forum_setup)
     setup.service.rows[str(POST)] = True
@@ -1610,7 +1639,7 @@ async def test_an_opted_out_authors_new_post_never_reaches_the_agent(
 ):
     setup = _new_posts_forum(forum_setup)
     blocked = SimpleNamespace(
-        is_blocked=lambda user_id, *_a: str(user_id) == "901", loaded=True
+        is_blocked=lambda user_id, *_a, **_k: str(user_id) == "901", loaded=True
     )
     monkeypatch.setattr(proactive, "get_blocked_users", lambda: blocked)
 

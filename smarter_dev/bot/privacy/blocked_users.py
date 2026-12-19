@@ -27,6 +27,14 @@ Someone who opted back in is off the list, but the snapshot keeps the moment
 they did: their messages written before it stay hidden, so passing the
 message id to :meth:`BlockedUsersCache.is_blocked` matters wherever a
 message (not a live event, which is always newer) is checked.
+
+"Replies and mentions only" (#2) hides a member's messages except those
+addressed to the bot: a real mention of its own id, or a reply to a message it
+wrote. The caller says whether a message is addressed (``directed``); the
+cache never guesses from text. Such a member is not hidden as a person: their
+id and name stay in other text (:meth:`BlockedUsersCache.is_opted_out` is the
+identity check). Someone who widens back to all messages has an ``all_from``
+cutoff: their plain messages before it stay hidden.
 """
 
 from __future__ import annotations
@@ -79,6 +87,12 @@ class BlockedUsersSnapshot:
     revision: int
     user_ids: frozenset[str]
     read_from: Mapping[str, int] = field(default_factory=dict)
+    # "Replies and mentions only": only messages addressed to the bot reach
+    # a model.
+    directed_only_user_ids: frozenset[str] = frozenset()
+    # Widened back to all messages: the first message id whose plain
+    # messages may be read. Addressed messages before it stay readable.
+    all_from: Mapping[str, int] = field(default_factory=dict)
 
     def __repr__(self) -> str:
         # The ids are the people who asked to be forgotten; never print them.
@@ -106,6 +120,9 @@ class BlockedUsersCache:
         # Opted out in this process and not yet in a fetched list: user id ->
         # the first list revision that must carry them (#100).
         self._pending: dict[str, int] = {}
+        # Switched to "replies and mentions only" in this process and not yet
+        # in a fetched list: user id -> the first revision that must carry it.
+        self._pending_restrictions: dict[str, int] = {}
         self._refresh_requested = asyncio.Event()
 
     @property
@@ -121,27 +138,71 @@ class BlockedUsersCache:
     def revision(self) -> int | None:
         return None if self._snapshot is None else self._snapshot.revision
 
-    def is_blocked(self, user_id: Any, message_id: Any = None) -> bool:
+    def is_blocked(
+        self, user_id: Any, message_id: Any = None, *, directed: bool = False
+    ) -> bool:
         """True when this user's messages (or this one, given its id) must
         not reach a model.
 
         Fails closed only on cold start: with no list ever loaded every
         author counts as blocked. With ``message_id``, a message written
         before its author opted back in counts as blocked too; an id that is
-        not a number does as well.
+        not a number does as well. ``directed`` says the message is addressed
+        to the bot (a real mention of its id, or a reply to its message); it
+        is all a "replies and mentions only" member's message needs, and it
+        never lifts a full block or an opt-in cutoff.
         """
+        if self.is_opted_out(user_id):
+            return True
+        user = str(user_id)
+        if _before(message_id, self._snapshot.read_from.get(user)):
+            return True
+        if directed:
+            return False
+        if user in self._snapshot.directed_only_user_ids:
+            return True
+        if user in self._pending_restrictions:
+            return True
+        return _before(message_id, self._snapshot.all_from.get(user))
+
+    @property
+    def has_restrictions(self) -> bool:
+        """Whether any member's messages may be hidden at all; True before
+        a list has loaded."""
+        if self._snapshot is None:
+            return True
+        return bool(
+            self._snapshot.user_ids
+            or self._snapshot.read_from
+            or self._snapshot.directed_only_user_ids
+            or self._snapshot.all_from
+            or self._pending
+            or self._pending_restrictions
+        )
+
+    @property
+    def has_selective_members(self) -> bool:
+        """Whether any member's ordinary messages are hidden while their
+        mentions and replies to the bot are not (on "replies and mentions
+        only", or widened from it); True before a list has loaded. Text
+        stored without a record of its messages cannot tell the two apart."""
+        if self._snapshot is None:
+            return True
+        return bool(
+            self._snapshot.directed_only_user_ids
+            or self._snapshot.all_from
+            or self._pending_restrictions
+        )
+
+    def is_opted_out(self, user_id: Any) -> bool:
+        """True when this person is hidden as a person: blocked outright
+        (opted out or deleted), or no list has loaded yet. Their id and name
+        are redacted from other text. "Replies and mentions only" is not
+        this; it hides messages, not the member."""
         if self._snapshot is None:
             return True
         user = str(user_id)
-        if user in self._snapshot.user_ids or user in self._pending:
-            return True
-        cutoff = self._snapshot.read_from.get(user)
-        if cutoff is None or message_id is None:
-            return False
-        try:
-            return int(message_id) < cutoff
-        except (TypeError, ValueError):
-            return True
+        return user in self._snapshot.user_ids or user in self._pending
 
     def blocked_ids(self) -> frozenset[str]:
         """Everyone blocked outright now (not the opt-in cutoffs). Empty before
@@ -166,6 +227,18 @@ class BlockedUsersCache:
         self._pending[user] = max(revision, self._pending.get(user, 0))
         self.request_refresh()
 
+    def restrict_now(self, user_id: Any, revision: int | None = None) -> None:
+        """Switch one person to "replies and mentions only" in this process
+        at once, ahead of the next fetch; ``revision`` works as in
+        :meth:`block_now`."""
+        if revision is None:
+            revision = 0 if self._snapshot is None else self._snapshot.revision + 1
+        user = str(user_id)
+        self._pending_restrictions[user] = max(
+            revision, self._pending_restrictions.get(user, 0)
+        )
+        self.request_refresh()
+
     def request_refresh(self) -> None:
         """Wake :func:`refresh_loop` to fetch now instead of at its next tick."""
         self._refresh_requested.set()
@@ -179,11 +252,10 @@ class BlockedUsersCache:
         self._refresh_requested.clear()
 
     def replace(self, snapshot: BlockedUsersSnapshot) -> None:
-        self._pending = {
-            user: revision
-            for user, revision in self._pending.items()
-            if snapshot.revision < revision
-        }
+        self._pending = _still_pending(self._pending, snapshot.revision)
+        self._pending_restrictions = _still_pending(
+            self._pending_restrictions, snapshot.revision
+        )
         self._snapshot = snapshot
         self._fetched_at = self._clock()
         self._loaded.set()
@@ -193,16 +265,20 @@ class BlockedUsersCache:
         revision: int,
         user_ids: Iterable[Any],
         read_from: Mapping[Any, datetime] | None = None,
+        *,
+        directed_only_user_ids: Iterable[Any] = (),
+        all_from: Mapping[Any, datetime] | None = None,
     ) -> None:
         """Install a list directly (startup wiring and tests)."""
         self.replace(
             BlockedUsersSnapshot(
                 revision=revision,
                 user_ids=frozenset(str(u) for u in user_ids),
-                read_from={
-                    str(u): first_snowflake(moment)
-                    for u, moment in (read_from or {}).items()
-                },
+                read_from=first_snowflakes(read_from or {}),
+                directed_only_user_ids=frozenset(
+                    str(u) for u in directed_only_user_ids
+                ),
+                all_from=first_snowflakes(all_from or {}),
             )
         )
 
@@ -212,10 +288,37 @@ class BlockedUsersCache:
         self._fetched_at = None
         self._loaded = asyncio.Event()
         self._pending = {}
+        self._pending_restrictions = {}
         self._refresh_requested = asyncio.Event()
 
     async def wait_loaded(self) -> None:
         await self._loaded.wait()
+
+
+def first_snowflakes(moments: Mapping[Any, datetime]) -> dict[str, int]:
+    """Each user's cutoff moment as the first message id written at it."""
+    return {str(user): first_snowflake(moment) for user, moment in moments.items()}
+
+
+def _before(message_id: Any, cutoff: int | None) -> bool:
+    """Whether a message falls before ``cutoff``. A live event (no id) is
+    newer than any cutoff; an id that is not a number cannot be placed and
+    counts as before."""
+    if cutoff is None or message_id is None:
+        return False
+    try:
+        return int(message_id) < cutoff
+    except (TypeError, ValueError):
+        return True
+
+
+def _still_pending(pending: Mapping[str, int], fetched_revision: int) -> dict[str, int]:
+    """The in-process changes a list at ``fetched_revision`` does not carry yet."""
+    return {
+        user: revision
+        for user, revision in pending.items()
+        if fetched_revision < revision
+    }
 
 
 _blocked_users = BlockedUsersCache()
@@ -322,7 +425,7 @@ async def refresh_loop(
 
 
 def redact_blocked_mentions(text: str, blocked: BlockedUsersCache) -> str:
-    """Replace ``<@id>`` / ``<@!id>`` mentions of blocked users in ``text``
+    """Replace ``<@id>`` / ``<@!id>`` mentions of opted-out users in ``text``
     with ``@[blocked user]``, and any other blocked id with
     ``[blocked user]``.
 
@@ -335,13 +438,13 @@ def redact_blocked_mentions(text: str, blocked: BlockedUsersCache) -> str:
 
     def tag(match: re.Match[str]) -> str:
         user_id = match.group("tag_id")
-        return "[blocked user]" if user_id and blocked.is_blocked(user_id) else match[0]
+        return "[blocked user]" if user_id and blocked.is_opted_out(user_id) else match[0]
 
     def mention(match: re.Match[str]) -> str:
-        return "@[blocked user]" if blocked.is_blocked(match.group(1)) else match[0]
+        return "@[blocked user]" if blocked.is_opted_out(match.group(1)) else match[0]
 
     def bare(match: re.Match[str]) -> str:
-        return "[blocked user]" if blocked.is_blocked(match.group(1)) else match[0]
+        return "[blocked user]" if blocked.is_opted_out(match.group(1)) else match[0]
 
     if "<" in text:
         text = MEMBER_TAG.sub(tag, text)

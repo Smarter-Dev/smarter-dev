@@ -5,16 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import field
 
+from smarter_dev.bot.privacy.gate import checked_ledgered_text
 from smarter_dev.bot.proactive.agent import AgentDeps
 from smarter_dev.bot.proactive.agent import KimiAgentRunner
 from smarter_dev.bot.proactive.agent import ToolBudget
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.environment import WakeActions
+from smarter_dev.bot.proactive.message_privacy import LedgeredText
+from smarter_dev.bot.proactive.message_privacy import MessageFacts
 from smarter_dev.bot.proactive.notifications import Notification
 from smarter_dev.bot.proactive.notifications import NotificationQueue
 from smarter_dev.bot.proactive.notifications import mention_notification
-from smarter_dev.bot.proactive.notifications import render_notifications
+from smarter_dev.bot.proactive.notifications import render_ledgered_notifications
 from smarter_dev.bot.proactive.notifications import reply_notification
 from smarter_dev.bot.proactive.notifications import watcher_summary_notification
 from smarter_dev.bot.proactive.types import ActivationContext
@@ -132,6 +135,24 @@ def build_wake_brief(
     instruction_stores: dict[str, InstructionStore] | None = None,
     enabled_channels: dict[str, str] | None = None,
 ) -> str:
+    return build_ledgered_wake_brief(
+        notifications,
+        dropped,
+        store=store,
+        instruction_stores=instruction_stores,
+        enabled_channels=enabled_channels,
+    ).text
+
+
+def build_ledgered_wake_brief(
+    notifications: list[Notification],
+    dropped: int,
+    store: InstructionStore | None = None,
+    instruction_stores: dict[str, InstructionStore] | None = None,
+    enabled_channels: dict[str, str] | None = None,
+) -> LedgeredText:
+    """The wake brief with a ledger naming the messages each notification
+    came from; the instructions and the closing guidance name none."""
     if instruction_stores is None:
         if store is None:
             raise ValueError("an instruction store is required")
@@ -144,9 +165,7 @@ def build_wake_brief(
         rendered_instructions = render_channel_instructions(
             instruction_stores, enabled_channels
         )
-    return f"""\
-{render_notifications(notifications, dropped)}
-
+    closing = f"""
 {rendered_instructions}
 
 A notification is a lead, not the full story — pull context with your tools
@@ -158,6 +177,9 @@ deserves a follow-up you would otherwise never hear about — someone said
 they'd report back, a thread you want to see resolved, a topic worth
 catching — call set_watch_instruction now with a TTL. Then finish with a
 one-sentence note on what you did and why."""
+    return render_ledgered_notifications(notifications, dropped) + LedgeredText.plain(
+        closing
+    )
 
 
 # Token counts totaled across models. Cache writes come only from the agent's
@@ -169,6 +191,14 @@ _TOTALED = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_t
 
 
 _merge_usage = merge_usage
+
+
+def watched_sources(
+    context: ActivationContext, context_size: int
+) -> tuple[MessageFacts, ...]:
+    """Every message the watcher read: its summary may draw on any of them."""
+    watched = [*context.history[-context_size:], *context.new_messages]
+    return tuple(facts for message in watched for facts in message.privacy_facts())
 
 
 @dataclass
@@ -245,6 +275,7 @@ class WatcherProducer:
                         created_at=context.activated_at,
                         channel_id=context.channel_id,
                         channel_name=context.channel_name,
+                        sources=watched_sources(context, self.context_size),
                     )
                 )
                 self.wake_produced = True
@@ -319,6 +350,21 @@ class AgentConsumer:
             _merge_usage(usage_by_model, usage_model_id, skim_usage)
             return text
 
+        pending, dropped = self.notification_queue.drain()
+        ledgered_brief = build_ledgered_wake_brief(
+            pending,
+            dropped,
+            instruction_stores=instruction_stores,
+            enabled_channels=enabled_channels,
+        )
+        if self.brief_preamble:
+            ledgered_brief = (
+                LedgeredText.plain(f"{self.brief_preamble}\n") + ledgered_brief
+            )
+        # Checked now, not when queued: a member who changed their choice
+        # since is read by the choice they hold at wake time.
+        ledgered_brief = checked_ledgered_text(ledgered_brief)
+        brief = ledgered_brief.text
         build_deps = self.deps_factory or AgentDeps
         deps = build_deps(
             enabled_channels=enabled_channels,
@@ -327,16 +373,8 @@ class AgentConsumer:
             instruction_stores=instruction_stores,
             skim_transcript=skim_transcript,
             budget=ToolBudget(),
+            brief_ledger=ledgered_brief,
         )
-        pending, dropped = self.notification_queue.drain()
-        brief = build_wake_brief(
-            pending,
-            dropped,
-            instruction_stores=instruction_stores,
-            enabled_channels=enabled_channels,
-        )
-        if self.brief_preamble:
-            brief = f"{self.brief_preamble}\n\n{brief}"
         # What the runner spent outside its wake's own turn (its compaction
         # summarize, a wake that raised) waits in unreported_usage. A wake
         # that raises leaves this wake's skims there too, for the owner to

@@ -22,6 +22,7 @@ from smarter_dev.bot.proactive.contracts import ControlCommand
 from smarter_dev.bot.proactive.history_store import HistoryUnreadable
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
 from smarter_dev.bot.proactive.notifications import Notification
+from smarter_dev.bot.proactive.notifications import render_notifications
 from smarter_dev.bot.proactive.notifications import watcher_summary_notification
 from smarter_dev.bot.proactive.timestamps import utc_timestamp
 from smarter_dev.bot.proactive.types import ActivationResult
@@ -691,7 +692,7 @@ async def test_cross_channel_wake_dispatches_each_action_to_its_channel(wake_set
     async def consume_both_channels(context):
         # The wake's batch, as AgentConsumer drains it.
         items, dropped = wake_setup.captured_kwargs[-1]["notification_queue"].drain()
-        briefs.append(proactive.render_notifications(items, dropped))
+        briefs.append(render_notifications(items, dropped))
         deps = wake_setup.captured_kwargs[-1]["deps_factory"](
             env=None,
             actions=None,
@@ -1199,8 +1200,8 @@ async def test_drain_notifications_renders_new_arrivals_mid_wake(wake_setup):
     wake_setup.consumer.consume = consume_reading_notifications
     await proactive._consume_guild_once(guild_state)
 
-    assert "[#general]" in drained[0]
-    assert "did you see this?" in drained[0]
+    assert "[#general]" in drained[0].text
+    assert "did you see this?" in drained[0].text
     assert drained[1] == "No new notifications."
 
 
