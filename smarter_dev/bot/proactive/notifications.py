@@ -449,14 +449,19 @@ def render_ledgered_notifications(
         )
     rendered = LedgeredText.plain("\n".join(header))
     for notification in items:
-        stamp = utc_timestamp(notification.created_at)
-        channel_prefix = _channel_header(notification)
-        body = notification.ledgered_body()
-        rendered = rendered + LedgeredText(
-            text=f"{channel_prefix}[{stamp}, {notification.kind}] {body.text}",
-            segments=body.segments,
-        )
+        rendered = rendered + render_ledgered_notification(notification)
     return rendered
+
+
+def render_ledgered_notification(notification: Notification) -> LedgeredText:
+    """One notification as the agent reads it (its channel, time and kind,
+    then its body), with the body's ledger."""
+    stamp = utc_timestamp(notification.created_at)
+    body = notification.ledgered_body()
+    return LedgeredText(
+        text=f"{_channel_header(notification)}[{stamp}, {notification.kind}] {body.text}",
+        segments=body.segments,
+    )
 
 
 def render_notifications(items: list[Notification], dropped: int = 0) -> str:

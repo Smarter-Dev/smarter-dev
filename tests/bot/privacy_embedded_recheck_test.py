@@ -13,7 +13,10 @@ any member's messages may be hidden. Synthetic users only.
 from __future__ import annotations
 
 import json
+import time
 from datetime import timedelta
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -30,11 +33,14 @@ from smarter_dev.bot.plugins import proactive
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.proactive.agent import KimiAgentRunner
 from smarter_dev.bot.proactive.agent import build_kimi_agent
+from smarter_dev.bot.proactive.history_store import IDLE_INDEX_KEY
 from smarter_dev.bot.proactive.notifications import mention_notification
 from smarter_dev.bot.proactive.types import ChannelMessage
 from smarter_dev.bot.services.proactive_settings_service import EnabledProactiveChannel
 from smarter_dev.bot.services.proactive_settings_service import ProactiveChannelSettings
+from smarter_dev.shared.retention_policy import PROACTIVE_IDLE_WINDOW
 from tests.bot.privacy_reply_mention_proactive_test import BOT
+from tests.bot.privacy_reply_mention_proactive_test import BOT_ANSWER
 from tests.bot.privacy_reply_mention_proactive_test import CHANNEL
 from tests.bot.privacy_reply_mention_proactive_test import HIDDEN_WORDS
 from tests.bot.privacy_reply_mention_proactive_test import KAI
@@ -43,6 +49,13 @@ from tests.bot.privacy_reply_mention_proactive_test import KAI_ASIDE_MESSAGE
 from tests.bot.privacy_reply_mention_proactive_test import KAI_MENTION
 from tests.bot.privacy_reply_mention_proactive_test import KAI_MENTION_MESSAGE
 from tests.bot.privacy_reply_mention_proactive_test import KAI_MENTION_SECOND_LINE
+from tests.bot.privacy_reply_mention_proactive_test import KAI_NAME_MESSAGE
+from tests.bot.privacy_reply_mention_proactive_test import KAI_NAME_ONLY
+from tests.bot.privacy_reply_mention_proactive_test import KAI_NO_PING
+from tests.bot.privacy_reply_mention_proactive_test import KAI_NO_PING_MESSAGE
+from tests.bot.privacy_reply_mention_proactive_test import KAI_TO_NIA
+from tests.bot.privacy_reply_mention_proactive_test import KAI_TO_NIA_MESSAGE
+from tests.bot.privacy_reply_mention_proactive_test import KAI_TO_NIA_SECOND_LINE
 from tests.bot.privacy_reply_mention_proactive_test import KEPT_WORDS
 from tests.bot.privacy_reply_mention_proactive_test import NIA
 from tests.bot.privacy_reply_mention_proactive_test import NIA_TRIGGER
@@ -64,6 +77,60 @@ IMPERFECT_SAMPLES = {
     "malformed-ledger": MALFORMED_LEDGER,
 }
 ALL_SAMPLES = {"ledgered": SAVED, **IMPERFECT_SAMPLES}
+# The watcher summary in the saved wake brief.
+BRIEF_SUMMARY = "kai and nia talk about the private benchmark"
+_WATCH_INSTRUCTIONS_START = "\n\nYOUR WATCH INSTRUCTIONS BY CHANNEL:"
+
+
+def _brief_only(sample: Path) -> str:
+    """The saved wake without its tool calls: the brief's notifications are
+    the only copy of kai's mention and no-ping reply."""
+    saved = json.loads(sample.read_text())
+    return json.dumps([saved[0], saved[-1]])
+
+
+def _notification_read_only(sample: Path) -> str:
+    """The saved wake with a brief that has no notifications and one
+    notification read holding the brief's notifications: the read is the
+    only copy of kai's mention and no-ping reply."""
+    saved = json.loads(sample.read_text())
+    brief_request, read_call, read_return, closing = (
+        saved[0],
+        saved[9],
+        saved[10],
+        saved[-1],
+    )
+    assert read_call["parts"][0]["tool_name"] == "read_notifications"
+    system_part, brief_part = brief_request["parts"]
+    quiet_request = {
+        **brief_request,
+        "metadata": None,
+        "parts": [system_part, {**brief_part, "content": "No new notifications."}],
+    }
+    read_part = read_return["parts"][0]
+    stamp_line = read_part["content"].split("\n", 1)[0]
+    notifications = brief_part["content"].split(_WATCH_INSTRUCTIONS_START, 1)[0]
+    only_read = {
+        **read_return,
+        "parts": [{**read_part, "content": f"{stamp_line}\n{notifications}"}],
+    }
+    return json.dumps([quiet_request, read_call, only_read, closing])
+
+
+NOTIFICATION_ONLY = {
+    **{
+        f"brief-only-{name}": partial(_brief_only, sample)
+        for name, sample in IMPERFECT_SAMPLES.items()
+    },
+    **{
+        f"notification-read-only-{name}": partial(_notification_read_only, sample)
+        for name, sample in IMPERFECT_SAMPLES.items()
+    },
+}
+EVERY_HISTORY = {
+    **{name: sample.read_text for name, sample in ALL_SAMPLES.items()},
+    **NOTIFICATION_ONLY,
+}
 
 
 def _full_block() -> None:
@@ -473,9 +540,11 @@ async def test_the_recheck_fetches_each_message_once_from_its_channel(embedded_w
 # -- a switch while the consumer awaits the memory refresh --------------------
 
 
-@pytest.mark.parametrize("sample", list(ALL_SAMPLES.values()), ids=list(ALL_SAMPLES))
+@pytest.mark.parametrize(
+    "history", list(EVERY_HISTORY.values()), ids=list(EVERY_HISTORY)
+)
 async def test_a_switch_during_the_memory_refresh_is_read_by_the_new_choice(
-    embedded_wake, monkeypatch, sample
+    embedded_wake, monkeypatch, history
 ):
     """The history is loaded and checked while kai allows every message;
     kai switches while the memory block loads."""
@@ -489,11 +558,211 @@ async def test_a_switch_during_the_memory_refresh_is_read_by_the_new_choice(
 
     monkeypatch.setattr(proactive, "load_memory_block", memory_while_kai_switches)
 
-    seen = await embedded_wake(sample.read_text(), _Discord())
+    seen = await embedded_wake(history(), _Discord())
 
     assert refreshed == [GUILD]
-    for words in (*HIDDEN_WORDS, *SUMMARY_WORDS):
+    for words in KEPT_WORDS:
+        assert words in seen.model_input
+        assert words in seen.saved
+    for words in (*HIDDEN_WORDS, *SUMMARY_WORDS, BRIEF_SUMMARY):
         assert words not in seen.text
-    if sample == SAVED:
-        for words in KEPT_WORDS:
-            assert words in seen.model_input
+
+
+# -- notifications that are the only copy -------------------------------------
+# The brief or a notification read is the only place kai's mention and
+# no-ping reply were saved: no channel read or lookup repeats them.
+
+_NOTHING_UNVERIFIED = (*HIDDEN_WORDS, BRIEF_SUMMARY, NIA_WORDS, BOT_ANSWER.content)
+
+
+@pytest.mark.parametrize(
+    "history", list(NOTIFICATION_ONLY.values()), ids=list(NOTIFICATION_ONLY)
+)
+async def test_a_notification_that_is_the_only_copy_keeps_kais_mention_and_reply(
+    embedded_wake, history
+):
+    _selective()
+    discord = _Discord()
+
+    seen = await embedded_wake(history(), discord)
+    reloaded = await embedded_wake(seen.saved, _Discord(available=False))
+
+    for words in KEPT_WORDS:
+        assert words in seen.model_input
+        assert words in seen.saved
+        assert words in reloaded.model_input
+    # The recovery quote, its attachment, the summary and the bot's quoted
+    # message are never restored on the strength of a saved header.
+    for words in _NOTHING_UNVERIFIED:
+        assert words not in seen.text
+        assert words not in reloaded.text
+    assert {message_id for _, message_id in discord.fetched} == {
+        int(KAI_MENTION_MESSAGE.id),
+        int(KAI_NO_PING_MESSAGE.id),
+    }
+
+
+@pytest.mark.parametrize(
+    "history", list(NOTIFICATION_ONLY.values()), ids=list(NOTIFICATION_ONLY)
+)
+async def test_without_discord_a_notification_only_copy_stays_withheld(
+    embedded_wake, history
+):
+    _selective()
+
+    seen = await embedded_wake(history(), _Discord(available=False))
+
+    for words in (*KEPT_WORDS, *_NOTHING_UNVERIFIED):
+        assert words not in seen.text
+
+
+@pytest.mark.parametrize(
+    "narrow",
+    [_full_block, _opted_back_in_after_the_messages],
+    ids=["opted-out", "opted-back-in"],
+)
+@pytest.mark.parametrize(
+    "discord_available", [True, False], ids=["discord-up", "discord-down"]
+)
+@pytest.mark.parametrize(
+    "history", list(NOTIFICATION_ONLY.values()), ids=list(NOTIFICATION_ONLY)
+)
+async def test_a_notification_only_copy_stays_withheld_after_an_opt_out_or_before_a_cutoff(
+    embedded_wake, history, discord_available, narrow
+):
+    narrow()
+
+    seen = await embedded_wake(history(), _Discord(available=discord_available))
+
+    _assert_nothing_from_kai_before_the_cutoff(seen.text)
+    assert BRIEF_SUMMARY not in seen.text
+
+
+@pytest.mark.parametrize(
+    "history", list(NOTIFICATION_ONLY.values()), ids=list(NOTIFICATION_ONLY)
+)
+async def test_a_notification_whose_author_discord_does_not_confirm_is_withheld(
+    embedded_wake, history
+):
+    """The saved mention says nia sent it; Discord says kai did."""
+    _selective()
+    saved = history()
+    forged = saved.replace(
+        f"(username kai, id {KAI}) in message id={KAI_MENTION_MESSAGE.id}",
+        f"(username nia, id {NIA}) in message id={KAI_MENTION_MESSAGE.id}",
+    )
+    assert forged != saved
+
+    seen = await embedded_wake(forged, _Discord())
+
+    assert KAI_MENTION not in seen.text
+    assert KAI_MENTION_SECOND_LINE not in seen.text
+    assert KAI_NO_PING in seen.model_input
+
+
+@pytest.mark.parametrize(
+    "history", list(NOTIFICATION_ONLY.values()), ids=list(NOTIFICATION_ONLY)
+)
+async def test_a_notification_naming_a_message_not_addressed_to_the_bot_is_withheld(
+    embedded_wake, history
+):
+    """The saved mention and reply name kai's messages to nia and to nobody.
+    Nobody has a rule: the notification itself is not confirmed."""
+    saved = history()
+    forged = saved.replace(
+        f"in message id={KAI_MENTION_MESSAGE.id}",
+        f"in message id={KAI_TO_NIA_MESSAGE.id}",
+    ).replace(
+        f"with message id={KAI_NO_PING_MESSAGE.id}",
+        f"with message id={KAI_NAME_MESSAGE.id}",
+    )
+    assert forged != saved
+
+    seen = await embedded_wake(forged, _Discord())
+
+    for words in (KAI_TO_NIA, KAI_TO_NIA_SECOND_LINE, KAI_NAME_ONLY, *KEPT_WORDS):
+        assert words not in seen.text
+
+
+# -- the idle fold ------------------------------------------------------------
+
+
+@pytest.fixture
+def idle_fold(monkeypatch):
+    """``await idle_fold(saved, discord)`` folds ``saved`` as an idle guild
+    history and returns what the summarising model read."""
+    monkeypatch.setattr(proactive, "fold_pays_estimated", lambda *_a, **_k: True)
+
+    async def fold(saved: str, discord: _Discord) -> str:
+        redis = fakeredis.aioredis.FakeRedis()
+        await redis.set(HISTORY_KEY, saved)
+        idle_since = time.time() - PROACTIVE_IDLE_WINDOW.total_seconds() - 1
+        await redis.zadd(IDLE_INDEX_KEY, {GUILD: idle_since})
+        run = proactive.ProactiveRuntime(_bot(discord, redis), start_consumers=False)
+        summarised: list[str] = []
+
+        async def summarize(messages) -> str:
+            summarised.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+            return "note"
+
+        monkeypatch.setattr(run, "compaction_summarize", summarize)
+
+        outcome = await proactive._compact_idle_guild(
+            run, run.history_store(), int(GUILD)
+        )
+
+        assert outcome.startswith("folded")
+        return _decoded("\n".join(summarised))
+
+    return fold
+
+
+@pytest.mark.parametrize(
+    "history", list(EVERY_HISTORY.values()), ids=list(EVERY_HISTORY)
+)
+async def test_the_idle_fold_reads_kais_mention_and_reply_confirmed_by_discord(
+    idle_fold, history
+):
+    _selective()
+
+    summarised = await idle_fold(history(), _Discord())
+
+    for words in KEPT_WORDS:
+        assert words in summarised
+    for words in (*HIDDEN_WORDS, *SUMMARY_WORDS, BRIEF_SUMMARY):
+        assert words not in summarised
+
+
+@pytest.mark.parametrize(
+    "history",
+    [EVERY_HISTORY[name] for name in (*IMPERFECT_SAMPLES, *NOTIFICATION_ONLY)],
+    ids=[*IMPERFECT_SAMPLES, *NOTIFICATION_ONLY],
+)
+async def test_without_discord_the_idle_fold_reads_nothing_unverifiable(
+    idle_fold, history
+):
+    _selective()
+
+    summarised = await idle_fold(history(), _Discord(available=False))
+
+    for words in (*HIDDEN_WORDS, *SUMMARY_WORDS, BRIEF_SUMMARY, *KEPT_WORDS):
+        assert words not in summarised
+
+
+@pytest.mark.parametrize(
+    "narrow",
+    [_full_block, _opted_back_in_after_the_messages],
+    ids=["opted-out", "opted-back-in"],
+)
+@pytest.mark.parametrize(
+    "history", list(EVERY_HISTORY.values()), ids=list(EVERY_HISTORY)
+)
+async def test_the_idle_fold_reads_nothing_from_kai_after_an_opt_out_or_before_a_cutoff(
+    idle_fold, history, narrow
+):
+    narrow()
+
+    summarised = await idle_fold(history(), _Discord())
+
+    _assert_nothing_from_kai_before_the_cutoff(summarised)
+    assert BRIEF_SUMMARY not in summarised

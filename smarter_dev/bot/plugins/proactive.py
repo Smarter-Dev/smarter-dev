@@ -45,6 +45,7 @@ from uuid import uuid4
 import hikari
 import lightbulb
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelMessage
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from redis.exceptions import RedisError
 
@@ -85,6 +86,7 @@ from smarter_dev.bot.proactive.contracts import NotificationEnvelope
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
 from smarter_dev.bot.proactive.environment import InstructionStore
 from smarter_dev.bot.proactive.fold_cost import fold_pays_estimated
+from smarter_dev.bot.proactive.history_recheck import DiscordUnavailable
 from smarter_dev.bot.proactive.history_recheck import rechecked_through_discord
 from smarter_dev.bot.proactive.history_store import HistoryUnreadable
 from smarter_dev.bot.proactive.history_store import ProactiveHistoryStore
@@ -1101,17 +1103,43 @@ async def _fetch_current_message(
     bot, bot_user_id: str, channel_id: str, message_id: str
 ) -> ChannelMessage | None:
     """One message as Discord holds it now; None when Discord no longer has
-    it or cannot be asked (the caller keeps it withheld)."""
+    it or the bot may not read it (the caller withholds it). Raises
+    ``DiscordUnavailable`` when Discord cannot be asked (the caller keeps
+    the stored text for the strict read)."""
     try:
         message = await bot.rest.fetch_message(int(channel_id), int(message_id))
-    except hikari.HikariError as error:
+    except (hikari.NotFoundError, hikari.ForbiddenError) as error:
         logger.info(
-            "proactive history recheck could not fetch a message channel=%s (%s)",
+            "proactive history recheck found no readable message channel=%s (%s)",
             channel_id,
             type(error).__name__,
         )
         return None
-    return channel_message_from_hikari(message, bot_user_id or None)
+    except hikari.HikariError as error:
+        raise DiscordUnavailable(type(error).__name__) from error
+    return channel_message_from_hikari(message, bot_user_id)
+
+
+async def _history_rechecked_through_discord(
+    bot, history: list[ModelMessage]
+) -> list[ModelMessage]:
+    """``history`` with each part stored without a usable ledger written
+    again from Discord where Discord confirms it
+    (``proactive.history_recheck``).
+
+    Run before every check that could withhold such a part whole (a wake's
+    load, an idle fold), whatever the list holds now: a member may narrow
+    their choice before the next check, and a part withheld whole is gone
+    once it is written back. Before Discord has sent the bot its own id no
+    message can be confirmed as addressed to it, so nothing is rebuilt."""
+    bot_user_id = _bot_user_id(bot)
+    if bot_user_id is None:
+        return history
+    return await rechecked_through_discord(
+        history,
+        functools.partial(_fetch_current_message, bot, bot_user_id),
+        bot_user_id=bot_user_id,
+    )
 
 
 def _bot_user_id(bot) -> str | None:
@@ -1598,15 +1626,13 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             runner.history = []
     # Kept before someone opted out (or loaded wakes ago): they leave only
     # the placeholder for this wake, and in what the wake writes back (#100).
-    # A channel read stored without a usable ledger is first written again
-    # from Discord, so a member's mentions and replies to the bot survive.
+    # A part stored without a usable ledger is first written again from
+    # Discord, so a member's mentions and replies to the bot survive; also
+    # while nobody has a rule, as a member may switch before the next check.
     if runner is not None and runner.history:
-        if get_blocked_users().has_restrictions:
-            runner.history = await rechecked_through_discord(
-                runner.history,
-                functools.partial(_fetch_current_message, run.bot, bot_user_id),
-                bot_user_id=bot_user_id,
-            )
+        runner.history = await _history_rechecked_through_discord(
+            run.bot, runner.history
+        )
         runner.history = blank_proactive_messages(runner.history)
 
     brief_preamble = ""
@@ -2332,6 +2358,8 @@ async def _compact_idle_guild(
             if not idle:
                 return "written since"
         # The summarising model never reads someone who opted out (#100).
+        # What Discord confirms is rebuilt first, as on a wake.
+        history = await _history_rechecked_through_discord(run.bot, history)
         history = blank_proactive_messages(history)
         if is_summary_only(history):
             await store.forget_idle(guild_id)
