@@ -33,8 +33,9 @@ REPO = Path(__file__).resolve().parents[2]
 CHANNEL_POST = REPO / "docs" / "privacy-channel-post.md"
 PUBLIC_URL = "https://smarter.dev/privacy"
 OPT_OUT = (
-    "You can also opt out of the AI assistant at any time with the /privacy command in the server. "
-    "From then on it ignores your messages; it keeps what it already learned until you ask us to delete it."
+    "You can also opt out of the AI assistant at any time with the /privacy command in the server, "
+    "or let it read only your messages that @mention it or reply to one of its messages. "
+    "From then on it ignores your other messages; it keeps what it already learned until you ask us to delete it."
 )
 HEADINGS = [
     "Data we collect",

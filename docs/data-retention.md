@@ -567,7 +567,7 @@ timestamps, never a reason. There are two sources:
 
 - `purge`: an admin's deletion request (#79). Permanent, so the deletion
   stays true; a purge turns an existing `opt_out` row into a `purge` row.
-- `opt_out`: the person opted out of the AI assistant with the button under
+- `opt_out`: the person opted out of the AI assistant with the control under
   `/privacy` (#92). Opting out deletes nothing the assistant already holds.
   The row stays until the person opts back in, which removes it.
 
@@ -586,6 +586,39 @@ runtimes keep hiding that person's messages written before it, which Discord
 history would otherwise hand back. The row is kept for as long as the person
 stays opted in; opting out again or a purge deletes it. Every change to
 either table bumps `chat_bot_blocked_users_revision`.
+
+## Replies and mentions only
+
+`chat_bot_reply_mention_settings` holds the third choice under `/privacy`:
+the Discord user id, `replies_and_mentions_only`, an optional `all_from` and
+its timestamps. While `replies_and_mentions_only` is true, both runtimes read
+only that person's messages that carry a real Discord mention of the bot's
+own id or that reply directly to a message the bot wrote (with or without the
+ping). Their other messages are read as `[BLOCKED BY USER]`, exactly as for a
+block: the bot's name typed as text, `@everyone`, a reply to someone else and
+taking part in a thread the bot is in never count. An opt-out or a purge
+always wins over this setting.
+
+Stored proactive histories record, for each line, which Discord messages it
+was written from and whether each was addressed to the bot (the
+`message_privacy` metadata on the stored request or tool return). Each later
+read checks those messages against the current settings, so switching to this
+setting keeps the person's older mentions and replies readable and hides the
+rest. Stored text without that record is read the strict way: while anyone
+has this setting, an unrecorded line from them is hidden.
+
+Switching back to all messages applies to new messages only: `all_from`
+records the moment, and their other messages written before it stay hidden.
+An opt-out or a purge deletes the row: the block covers everything, and
+opting back in later records its own, later cutoff in `chat_bot_opt_ins`. A
+switch to this setting applies in the bot at once; a switch back waits for
+the next refresh.
+
+`GET /api/privacy/blocked-users?visibility_version=2` returns
+`directed_only_user_ids` and `all_from` beside `user_ids` and `read_from`.
+Without `visibility_version=2` the response keeps its old shape and lists
+people with this setting as blocked, so an older reader hides all their
+messages. The migration's downgrade refuses to run while any row exists.
 
 ## Security logs
 

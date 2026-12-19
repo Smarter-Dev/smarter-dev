@@ -123,8 +123,8 @@ def _click(action: str, user_id: str):
 
 def _service(state: OptOut | Exception):
     if isinstance(state, Exception):
-        return SimpleNamespace(set_opt_out=AsyncMock(side_effect=state))
-    return SimpleNamespace(set_opt_out=AsyncMock(return_value=state))
+        return SimpleNamespace(set_visibility=AsyncMock(side_effect=state))
+    return SimpleNamespace(set_visibility=AsyncMock(return_value=state))
 
 
 async def test_pressing_opt_out_blocks_the_person_in_this_process_at_once():
