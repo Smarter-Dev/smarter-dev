@@ -1,6 +1,6 @@
 """Claude thinking blocks only replay where they are still valid.
 
-A Claude 5.5 thinking block is signed against the model and the exact
+A Claude 5.5 or 5.6 thinking block is signed against the model and the exact
 conversation prefix that produced it: the system prompt, the tools, every
 earlier message and the thinking block before it. Replayed after that prefix
 changes, it is a 400 on accounts Anthropic enforces, which includes the account

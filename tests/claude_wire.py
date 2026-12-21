@@ -188,3 +188,31 @@ def thinking_blocks(body: dict) -> list[dict]:
         for block in message["content"]
         if block.get("type") in ("thinking", "redacted_thinking")
     ]
+
+
+def assert_schema_keywords(schema: dict) -> None:
+    """Check the JSON Schema subset sent to Claude. Unknown keys like nullable
+    are silently allowed by JSON Schema validators but rejected by Opus 5.6."""
+    assert schema.keys() <= {
+        "$defs",
+        "$ref",
+        "type",
+        "title",
+        "description",
+        "default",
+        "enum",
+        "const",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "anyOf",
+    }, schema
+    for key in ("properties", "$defs"):
+        for child in schema.get(key, {}).values():
+            assert_schema_keywords(child)
+    for key in ("items", "additionalProperties"):
+        if isinstance(schema.get(key), dict):
+            assert_schema_keywords(schema[key])
+    for child in schema.get("anyOf", []):
+        assert_schema_keywords(child)

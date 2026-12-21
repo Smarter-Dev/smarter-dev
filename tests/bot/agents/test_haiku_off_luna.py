@@ -51,7 +51,7 @@ def test_single_request_agents_drop_only_the_message_breakpoint():
     assert "anthropic_cache_messages" not in model_settings_for(HAIKU)
     # An ad-hoc Claude id has no effort ladder but still drops the breakpoint.
     assert model_settings_for(
-        direct_claude_model("claude-opus-5-5"), cache_messages=False
+        direct_claude_model("claude-opus-5-6"), cache_messages=False
     ) == {"anthropic_cache_messages": False}
     # Other providers are unaffected.
     luna = get_model("gpt-6-luna")

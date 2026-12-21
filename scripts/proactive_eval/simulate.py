@@ -63,6 +63,8 @@ from scripts.proactive_eval.twopass.windows import two_pass_windows  # noqa: E40
 from smarter_dev.bot.proactive.parity import ProactiveDeps  # noqa: E402
 from smarter_dev.shared.model_catalog import MODEL_CATALOG  # noqa: E402
 from smarter_dev.shared.model_catalog import ModelProvider  # noqa: E402
+from smarter_dev.shared.request_usage import RequestTokens  # noqa: E402
+from smarter_dev.web.llm_pricing import calc_cost_by_request  # noqa: E402
 
 eval_prices.install()
 
@@ -93,11 +95,27 @@ def _provider_id_for(model_id: str) -> str:
 
 
 def _usage_cost(
-    model_id: str, input_tokens: int, output_tokens: int, cache_read_tokens: int
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int,
+    cache_write_tokens: int = 0,
+    requests: list[dict] | None = None,
 ) -> float:
     """List-price USD for one model's usage; zero usage skips the lookup."""
     if not (input_tokens or output_tokens or cache_read_tokens):
         return 0.0
+    if model_id.startswith("claude-"):
+        # Direct Opus IDs are outside the chat catalog. Use the same 1-hour
+        # cache pricing and per-request tiers as the proactive usage ledger.
+        total = RequestTokens(
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+        )
+        return float(
+            calc_cost_by_request(
+                model_id, total, (RequestTokens(**r) for r in requests or ())
+            )
+        )
     if model_id.startswith("typesafe:"):
         # Published Jev list price as of 2026-09-15. Environment overrides
         # preserve exact accounting for accounts with contracted rates.
@@ -135,6 +153,8 @@ def model_cost_calculator(model_id: str) -> Callable[[ActivationResult], float]:
                     usage.get("input_tokens", 0),
                     usage.get("output_tokens", 0),
                     usage.get("cache_read_tokens", 0),
+                    usage.get("cache_write_tokens", 0),
+                    usage.get("requests"),
                 )
                 for usage_model_id, usage in result.usage_by_model.items()
             )
@@ -143,6 +163,7 @@ def model_cost_calculator(model_id: str) -> Callable[[ActivationResult], float]:
             result.input_tokens,
             result.output_tokens,
             result.cache_read_tokens,
+            result.cache_write_tokens,
         )
 
     return activation_cost

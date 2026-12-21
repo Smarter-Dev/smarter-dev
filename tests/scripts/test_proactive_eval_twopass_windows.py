@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import UTC
 from datetime import datetime
@@ -153,6 +154,53 @@ async def test_plain_adapters_keep_the_stage3_record_schema():
 
 
 # --- multi-model cost --------------------------------------------------------
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-opus-5-6"])
+async def test_guildwide_opus_wake_prices_requests_and_cache_writes(
+    monkeypatch, tmp_path, model
+):
+    from scripts.proactive_eval import run_guildwide
+    from tests.claude_wire import serve
+    from tests.claude_wire import text_reply
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setattr(run_guildwide, "RUNS_DIR", tmp_path)
+    server = serve(
+        monkeypatch, text_reply("quiet", cache_read=1000, cache_write_1h=4000)
+    )
+    fixture = tmp_path / "channel.jsonl"
+    # A mention wakes the agent directly, without billing a watcher.
+    message = {**_message("1", T).to_record(), "mention_user_ids": ["42"]}
+    fixture.write_text(json.dumps(message))
+    meta = {
+        "channel_id": "10",
+        "channel_name": "general",
+        "bot_user_id": "42",
+        "guild_name": "test",
+    }
+    fixture.with_suffix(".meta.json").write_text(json.dumps(meta))
+    args = run_guildwide.build_parser().parse_args(
+        [
+            str(fixture),
+            "--watcher-model",
+            "claude-haiku-5-5",
+            "--skim-model",
+            "claude-haiku-5-5",
+        ]
+    )
+    assert args.model == "claude-opus-5-6"
+    args.model = model
+    await run_guildwide.run_guildwide(args)
+
+    (request,) = server.requests
+    assert request["model"] == model
+    record = json.loads((tmp_path / "guildwide.combined.json").read_text())
+    (wake,) = record["activations"]
+    (usage,) = wake["usage_by_model"][model]["requests"]
+    assert usage["cache_write_tokens"] == 4000
+    expected = (10 * 4 + 5 * 20 + 1000 * 0.20 + 4000 * 8) / 1_000_000
+    assert record["totals"]["cost_usd"] == pytest.approx(expected)
 
 
 def test_cost_calculator_prices_usage_by_model_entries():

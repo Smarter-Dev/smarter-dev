@@ -15,9 +15,13 @@ API keys are read from the environment (matching the existing convention in
 
 from __future__ import annotations
 
-
 from pydantic_ai import AgentRetries
+from pydantic_ai import RunContext
+from pydantic_ai import UnexpectedModelBehavior
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.anthropic import AnthropicModelSettings
 from pydantic_ai.models.google import GoogleModel
@@ -27,9 +31,10 @@ from pydantic_ai.models.openai import OpenAIChatModelSettings
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 from pydantic_ai.profiles import ModelProfile
-from pydantic_ai.profiles.openai import openai_model_profile
 from pydantic_ai.profiles import merge_profile
+from pydantic_ai.profiles.anthropic import AnthropicModelProfile
 from pydantic_ai.profiles.openai import OpenAIModelProfile
+from pydantic_ai.profiles.openai import openai_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -73,6 +78,24 @@ ANTHROPIC_CACHE_SETTINGS = AnthropicModelSettings(
 # ``cache_messages=False`` to model_settings_for; the tool and system-prompt
 # breakpoints stay, since that prefix is shared by every call of the agent.
 ANTHROPIC_NO_MESSAGE_CACHE = AnthropicModelSettings(anthropic_cache_messages=False)
+
+
+class RejectSchemaFailure(AbstractCapability):
+    """Fail before dispatching tools or accepting even a valid-looking output."""
+
+    async def after_model_request(
+        self,
+        ctx: RunContext,
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        # Anthropic returns HTTP 200. The meter has already recorded the tokens.
+        # ModelRetry would put the discarded response back into history.
+        details = response.provider_details or {}
+        if details.get("finish_reason") == "schema_enforcement_failed":
+            raise UnexpectedModelBehavior("Anthropic schema_enforcement_failed")
+        return response
 
 
 def anthropic_api_key() -> str:
@@ -119,11 +142,17 @@ def build_model_for(model: CatalogModel) -> Model:
         )
     if model.provider is ModelProvider.ANTHROPIC:
         provider = AnthropicProvider(api_key=anthropic_api_key())
-        profile = provider.model_profile(model.model_id)
+        if model.model_id == "claude-opus-5-6":
+            # Until pydantic-ai knows 5.6, borrow 5.5's always-on, bound
+            # thinking profile. Keep the real ID for requests and history.
+            profile = merge_profile(
+                provider.model_profile("claude-opus-5-5"),
+                AnthropicModelProfile(anthropic_supports_fast_speed=False),
+            )
+        else:
+            profile = provider.model_profile(model.model_id)
         if not model.supports_forced_tool_choice:
-            # The 5.5 generation answers tool_choice "any"/"tool" with a 400.
-            # pydantic-ai's own profile knows this for Opus and Sonnet 5.5;
-            # the catalog flag makes it hold for every model that sets it.
+            # Offer tools on auto for models that reject forced tool choice.
             profile = merge_profile(
                 profile, ModelProfile(supports_forced_tool_choice=False)
             )
@@ -203,8 +232,8 @@ def model_settings_for(
         return OpenAIResponsesModelSettings(openai_reasoning_effort=effective.value)
     if model.provider is ModelProvider.ANTHROPIC:
         # Claude 4.6+ thinking is adaptive; effort tunes its depth. Never send
-        # {"type": "disabled"}: the 5.5 generation rejects it (Opus 5.5 at any
-        # effort), and no catalog Claude ladder offers NONE to map onto it.
+        # {"type": "disabled"}. Opus 5.6 rejects it at every effort, and
+        # no catalog Claude ladder offers NONE to map onto it.
         # The cache breakpoints ride on the model itself (build_model_for), so
         # these settings merge over them rather than replacing them.
         settings = AnthropicModelSettings(

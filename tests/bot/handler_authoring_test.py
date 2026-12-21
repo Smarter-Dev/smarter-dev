@@ -9,14 +9,17 @@ import re
 from datetime import UTC
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
+import pytest
+from pydantic_ai import UnexpectedModelBehavior
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.openai import OpenAIResponsesModel
 
-import pytest
-
 from smarter_dev.bot.agents import handler_authoring
+from smarter_dev.bot.agents.handler_authoring import _HANDLER_THINKING
 from smarter_dev.bot.agents.handler_authoring import ADMIN_AUTHOR_PROMPT
 from smarter_dev.bot.agents.handler_authoring import ADMIN_JUDGE_PROMPT
 from smarter_dev.bot.agents.handler_authoring import AUTHOR_PROMPT
@@ -25,22 +28,27 @@ from smarter_dev.bot.agents.handler_authoring import PREFIX_COMMAND_RULE
 from smarter_dev.bot.agents.handler_authoring import AdminHandlerPlan
 from smarter_dev.bot.agents.handler_authoring import HandlerPlan
 from smarter_dev.bot.agents.handler_authoring import JudgeVerdict
-from smarter_dev.bot.agents.handler_authoring import _HANDLER_THINKING
 from smarter_dev.bot.agents.handler_authoring import _admin_judge_models
 from smarter_dev.bot.agents.handler_authoring import _build_admin_author_prompt
+from smarter_dev.bot.agents.handler_authoring import _build_author_prompt
 from smarter_dev.bot.agents.handler_authoring import _build_configured_model
 from smarter_dev.bot.agents.handler_authoring import _handler_model_settings
-from smarter_dev.shared.config import Settings
-from smarter_dev.web.models import ADMIN_HANDLER_TRIGGER_TYPES
-from smarter_dev.web.models import HANDLER_TRIGGER_TYPES
-from smarter_dev.shared.model_catalog import ReasoningLevel
-from smarter_dev.bot.agents.handler_authoring import _build_author_prompt
 from smarter_dev.bot.agents.handler_authoring import checklist_failures
 from smarter_dev.bot.agents.handler_authoring import describe_trigger
 from smarter_dev.bot.agents.handler_authoring import run_admin_creation_pipeline
 from smarter_dev.bot.agents.handler_authoring import run_creation_pipeline
 from smarter_dev.bot.agents.handler_authoring import script_uses_agent
 from smarter_dev.bot.agents.handler_authoring import strictest_verdict
+from smarter_dev.bot.services import usage_reporter
+from smarter_dev.shared.config import Settings
+from smarter_dev.shared.model_catalog import ReasoningLevel
+from smarter_dev.web.models import ADMIN_HANDLER_TRIGGER_TYPES
+from smarter_dev.web.models import HANDLER_TRIGGER_TYPES
+from tests.claude_wire import assert_schema_keywords
+from tests.claude_wire import cache_controls
+from tests.claude_wire import serve
+from tests.claude_wire import text_reply
+from tests.claude_wire import tool_reply
 
 GOOD_SCRIPT = 'if "huzzah" in context["message_content"].lower():\n    await add_reaction(context["message_id"], "🎉")\n'
 
@@ -1311,7 +1319,7 @@ def _settings_with(**overrides):
 
 
 def test_configured_model_builder_routes_catalog_ids_through_model_router(monkeypatch):
-    # The admin author and judges default to GPT-6.1 Sol, which the catalog
+    # An admin override can select GPT-6.1 Sol, which the catalog
     # serves via OpenAI — building it as a Google model would send a GPT id to
     # the Gemini API. Catalog wire ids must route through the shared router;
     # anything else is assumed to be a Gemini id.
@@ -1328,12 +1336,16 @@ def test_configured_model_builder_routes_catalog_ids_through_model_router(monkey
     assert isinstance(gemini, GoogleModel)
 
 
-def test_admin_model_defaults_are_claude_opus_5_5():
-    assert Settings.model_fields["handler_admin_author_model"].default == "claude-opus-5-5"
-    assert Settings.model_fields["handler_admin_judge_model"].default == "claude-opus-5-5"
+def test_admin_model_defaults_are_claude_opus_5_6():
+    assert (
+        Settings.model_fields["handler_admin_author_model"].default == "claude-opus-5-6"
+    )
+    assert (
+        Settings.model_fields["handler_admin_judge_model"].default == "claude-opus-5-6"
+    )
     assert (
         Settings.model_fields["handler_admin_second_judge_model"].default
-        == "claude-opus-5-5"
+        == "claude-opus-5-6"
     )
 
 
@@ -1363,9 +1375,9 @@ def test_standard_tier_agents_run_claude_haiku_at_medium(monkeypatch):
     monkeypatch.setattr(handler_authoring, "_judge_agent", None)
 
 
-def test_admin_judge_panel_defaults_to_claude_opus_5_5_alone(monkeypatch):
+def test_admin_judge_panel_defaults_to_claude_opus_5_6_alone(monkeypatch):
     monkeypatch.setattr(handler_authoring, "get_settings", _settings_with)
-    assert _admin_judge_models() == ["claude-opus-5-5"]
+    assert _admin_judge_models() == ["claude-opus-5-6"]
 
 
 def test_admin_judge_panel_keeps_two_distinct_judges_in_order(monkeypatch):
@@ -1439,19 +1451,19 @@ def test_handler_model_settings_uses_the_requested_reasoning_level():
 
 
 def test_handler_model_settings_for_an_unlisted_claude_id_is_anthropic_dialect():
-    # Opus 5.5 is the admin default but not a catalog entry: it must get
+    # Opus 5.6 is the admin default but not a catalog entry: it must get
     # adaptive thinking at the requested effort, not the Gemini fallback.
     judge = _handler_model_settings(
-        "claude-opus-5-5", ReasoningLevel.MEDIUM, cache_messages=False
+        "claude-opus-5-6", ReasoningLevel.MEDIUM, cache_messages=False
     )
     assert judge is not _HANDLER_THINKING
     assert judge["anthropic_thinking"] == {"type": "adaptive"}
     assert judge["anthropic_effort"] == "medium"
     assert judge["anthropic_cache_messages"] is False
 
-    author = _handler_model_settings("claude-opus-5-5", ReasoningLevel.HIGH)
+    author = _handler_model_settings("claude-opus-5-6", ReasoningLevel.HIGH)
     assert author["anthropic_effort"] == "high"
-    assert author["anthropic_cache_messages"] is True
+    assert "anthropic_cache_messages" not in author
 
 
 def test_handler_model_settings_falls_back_for_non_catalog_ids():
@@ -1612,36 +1624,14 @@ _SETTINGS_KEYS = {
 }
 
 
-async def _captured_anthropic_schema(model_id, output_type, level):
-    import json
-
-    import httpx2
-    from anthropic import AsyncAnthropic
-    from pydantic_ai import Agent
-    from pydantic_ai.models.anthropic import AnthropicModel
-    from pydantic_ai.providers.anthropic import AnthropicProvider
-
-    captured = {}
-
-    def respond(request):
-        captured["body"] = json.loads(request.content)
-        return httpx2.Response(
-            500, json={"type": "error", "error": {"type": "api_error", "message": "x"}}
-        )
-
-    client = AsyncAnthropic(
-        api_key="test",
-        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
-        max_retries=0,
-    )
-    agent = Agent(
-        AnthropicModel(model_id, provider=AnthropicProvider(anthropic_client=client)),
-        output_type=output_type,
-        model_settings=_handler_model_settings(model_id, level),
-    )
-    with pytest.raises(Exception):
-        await agent.run("hi")
-    return captured["body"]
+@pytest.fixture
+def claude_handlers(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setattr(handler_authoring, "get_settings", _settings_with)
+    monkeypatch.setattr(handler_authoring, "_admin_author_agent", None)
+    monkeypatch.setattr(handler_authoring, "_admin_judge_agents", {})
+    monkeypatch.setattr(handler_authoring, "_author_agent", None)
+    monkeypatch.setattr(handler_authoring, "_judge_agent", None)
 
 
 def _settings_properties(body):
@@ -1651,19 +1641,72 @@ def _settings_properties(body):
     return node["properties"]
 
 
-@pytest.mark.parametrize(
-    ("model_id", "plan", "level", "extra"),
-    [
-        ("claude-haiku-5-5", HandlerPlan, ReasoningLevel.MEDIUM, set()),
-        ("claude-opus-5-5", AdminHandlerPlan, ReasoningLevel.HIGH, {"allowed_role_ids"}),
-    ],
-)
+@pytest.mark.parametrize("admin", [False, True])
 async def test_anthropic_request_schema_keeps_settings_fields(
-    model_id, plan, level, extra
+    monkeypatch, claude_handlers, admin
 ):
-    body = await _captured_anthropic_schema(model_id, plan, level)
-    assert body["thinking"] == {"type": "adaptive"}
-    assert set(_settings_properties(body)) == _SETTINGS_KEYS | extra
+    plan = _admin_plan() if admin else _plan()
+    server = serve(
+        monkeypatch,
+        text_reply(plan.model_dump_json()),
+        text_reply(_verdict().model_dump_json()),
+    )
+    if admin:
+        author = handler_authoring._get_admin_author_agent()
+        judge = handler_authoring._get_admin_judge_agent(_admin_judge_models()[0])
+    else:
+        author = handler_authoring._get_author_agent()
+        judge = handler_authoring._get_judge_agent()
+
+    assert (await author.run("write")).output == plan
+    assert (await judge.run("review")).output == _verdict()
+    author_body, judge_body = server.requests
+    extra = {"allowed_role_ids"} if admin else set()
+    assert set(_settings_properties(author_body)) == _SETTINGS_KEYS | extra
+    for body in server.requests:
+        assert body["model"] == ("claude-opus-5-6" if admin else "claude-haiku-5-5")
+        assert body["thinking"] == {"type": "adaptive"}
+        assert "speed" not in body
+        assert {control["ttl"] for control in cache_controls(body)} == {"1h"}
+        assert_schema_keywords(body["output_config"]["format"]["schema"])
+        for tool in body.get("tools", []):
+            assert_schema_keywords(tool["input_schema"])
+    assert author_body["output_config"]["effort"] == ("high" if admin else "medium")
+    assert judge_body["output_config"]["effort"] == "medium"
+
+
+@pytest.mark.parametrize("kind", ["plan", "tool", "verdict"])
+async def test_schema_failure_discards_even_valid_content_and_meters_it(
+    monkeypatch, claude_handlers, kind
+):
+    reply = {
+        "plan": text_reply(_admin_plan().model_dump_json()),
+        "tool": tool_reply("_list_channels", {}),
+        "verdict": text_reply(_verdict().model_dump_json()),
+    }[kind]
+    server = serve(monkeypatch, {**reply, "stop_reason": "schema_enforcement_failed"})
+    channels = AsyncMock(return_value=[])
+    report = Mock()
+    monkeypatch.setattr(usage_reporter, "report_usage", report)
+
+    with pytest.raises(UnexpectedModelBehavior, match="schema_enforcement_failed"):
+        if kind == "verdict":
+            await handler_authoring._default_admin_judge(ADMIN_SCRIPT, "message")
+        else:
+            await handler_authoring._default_admin_author(
+                request="alert mods",
+                existing_handlers=[],
+                channel_lister=channels,
+                current_time_utc=NOW_UTC,
+            )
+
+    channels.assert_not_awaited()
+    assert len(server.requests) == 1
+    report.assert_called_once()
+    assert report.call_args.kwargs["failed"] is True
+    (meter,) = report.call_args.args
+    (tokens,) = meter.requests["claude-opus-5-6"]
+    assert (tokens.input_tokens, tokens.output_tokens) == (10, 5)
 
 
 def test_plan_settings_dump_drops_unset_keys():

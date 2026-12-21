@@ -11,6 +11,7 @@ import datetime
 import logging
 from decimal import Decimal
 
+import pytest
 from genai_prices.data_snapshot import find_provider_by_id
 
 from smarter_dev.shared.model_catalog import MODEL_CATALOG
@@ -487,27 +488,24 @@ class TestTypeSafePricing:
 
 
 class TestAnthropicDirectPricing:
-    """The 5.5 generation on our own Claude key (#188).
+    """Direct Claude pricing, including historical Opus usage.
 
     Rates from https://platform.claude.com/docs/en/about-claude/pricing.
     Cache tokens are a subset of input_tokens, and every write is priced at
     the 1-hour rate because every breakpoint model_router sends is 1-hour.
     """
 
-    def test_opus_5_5_is_4_and_20(self):
-        # genai-prices 0.1.7 fell through to Opus 5's $5/$25: $30 here.
-        assert calc_cost(1_000_000, 1_000_000, "claude-opus-5-5") == Decimal("24.00")
-        assert calc_cost(
-            1_000_000, 1_000_000, "anthropic:claude-opus-5-5"
-        ) == Decimal("24.00")
-
-    def test_opus_5_5_cache_rates(self):
+    @pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-opus-5-6"])
+    def test_opus_rates(self, model):
+        assert calc_cost(1_000_000, 0, model) == Decimal("4.00")
+        assert calc_cost(0, 1_000_000, f"anthropic:{model}") == Decimal("20.00")
+        assert long_context_tier(model, 900_000) is None
         cost = calc_session_cost(
             input_tokens=1_000_000,
             output_tokens=0,
             cache_read_tokens=500_000,
             cache_write_tokens=200_000,
-            model_name="claude-opus-5-5",
+            model_name=model,
         )
         # 300K uncached at $4 + 500K reads at $0.20 + 200K 1-hour writes at $8.
         assert cost == Decimal("2.90")
@@ -552,7 +550,6 @@ class TestAnthropicDirectPricing:
         assert long_context_tier("claude-haiku-5-5", 100_000) is None
         assert long_context_tier("anthropic:claude-haiku-5-5", 100_001) is not None
         assert long_context_tier("claude-sonnet-5-5", 900_000) is None
-        assert long_context_tier("claude-opus-5-5", 900_000) is None
 
     def test_catalog_entries_price_direct(self):
         sonnet = price_rates_for_model(get_model("claude-sonnet-5-5"))
