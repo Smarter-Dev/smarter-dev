@@ -57,6 +57,7 @@ from pydantic import Field
 from pydantic_ai import Agent
 from pydantic_ai import ModelRetry
 from pydantic_ai import RunContext
+from sqlalchemy import delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,6 +90,7 @@ from smarter_dev.web.models import MAX_MEMORY_BLOB_CHARS
 from smarter_dev.web.models import MAX_MEMORY_NOTE_CHARS
 from smarter_dev.web.models import MAX_PERSONALITY_CHARS
 from smarter_dev.web.models import ChatAgentMemoryNote
+from smarter_dev.web.models import ProactiveScheduledWake
 
 logger = logging.getLogger(__name__)
 
@@ -559,6 +561,12 @@ def _apply_notes(notes_by_id: dict, plan: _Plan, now: datetime) -> None:
         notes_by_id[note_id].updated_at = now
 
 
+async def _clear_reminders(session: AsyncSession, guild_id: str) -> None:
+    await session.execute(
+        delete(ProactiveScheduledWake).where(ProactiveScheduledWake.guild_id == guild_id)
+    )
+
+
 async def purge_guild_memory(
     session_factory: SessionFactory,
     *,
@@ -596,6 +604,12 @@ async def purge_guild_memory(
             )
             await session.rollback()
         if snapshot.empty:
+            # A guild may have only reminders, before its first memory note.
+            async with session_factory() as session:
+                await lock_guild_memory(session, guild_id)
+                await _check_current(session, still_current)
+                await _clear_reminders(session, guild_id)
+                await session.commit()
             return GuildPurgeResult(guild_id=guild_id, outcome="empty")
 
         if purge_agent is None:
@@ -671,8 +685,10 @@ async def purge_guild_memory(
                 ):
                     await session.rollback()
                     continue
+            # One-shot intentions cannot safely outlive the context being purged.
+            await _clear_reminders(session, guild_id)
             if not anything:
-                await session.rollback()
+                await session.commit()
                 return GuildPurgeResult(
                     guild_id=guild_id,
                     outcome="unchanged",
@@ -789,6 +805,9 @@ async def purge_guild_notes(
             ):
                 await session.rollback()
                 continue
+            # A final pass dropping or rewriting a late memory note also
+            # clears reminders written from that context.
+            await _clear_reminders(session, guild_id)
             _apply_notes(notes_by_id, plan, now)
             await delete_notes_by_id(session, [UUID(i) for i in plan.dropped_notes])
             await session.commit()
