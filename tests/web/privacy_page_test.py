@@ -85,6 +85,7 @@ def test_the_page_shows_the_whole_notice(client):
         assert heading in text
     assert "The short version" not in text
     assert "Moderation history" in text
+    assert "only your messages that @mention it or reply to one of its messages" in text
     assert "message an @admin on the Smarter Dev Discord server or email admin@smarter.dev" in text
     html = client.get(PRIVACY_PATH).text
     assert 'href="mailto:admin@smarter.dev"' in html
@@ -98,7 +99,7 @@ def test_the_page_uses_the_site_layout_and_says_when_it_was_updated(client):
     assert 'name="viewport"' in html
     assert "/theme/css/pages/blog.css" in html
     assert 'class="post-body' in html
-    assert "Last updated Dec 01, 2026" in html
+    assert "Last updated Dec 21, 2026" in html
     assert '<link rel="canonical" href="https://smarter.dev/privacy">' in html
 
 
