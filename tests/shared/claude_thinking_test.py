@@ -21,7 +21,7 @@ from smarter_dev.shared.claude_thinking import drop_other_models_claude_thinking
 from smarter_dev.shared.claude_thinking import strip_claude_thinking
 from smarter_dev.shared.claude_thinking import without_thinking
 
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 SONNET = "claude-sonnet-5-5"
 
 

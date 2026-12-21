@@ -165,9 +165,9 @@ NEW_POST_WAKE_WINDOW_SECONDS = 3600
 AGENT_MODEL_ENV_VAR = "PROACTIVE_AGENT_MODEL"
 WATCHER_MODEL_ENV_VAR = "PROACTIVE_WATCHER_MODEL"
 SKIM_MODEL_ENV_VAR = "PROACTIVE_SKIM_MODEL"
-# Claude Opus 5.5 on the direct Anthropic key since 2026-10-17 (#199), as the
-# ConfigMap sets it; build_agent_model routes any claude-* id there.
-DEFAULT_AGENT_MODEL = "claude-opus-5-5"
+# Match the shared ConfigMap. build_agent_model routes Claude Opus 5.6
+# directly to Anthropic.
+DEFAULT_AGENT_MODEL = "claude-opus-5-6"
 DEFAULT_WATCHER_MODEL = "typesafe:jev-1.16.0"
 # The agent's skim tool still needs a separate text model.
 DEFAULT_SKIM_MODEL = "claude-haiku-5-5"

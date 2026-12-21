@@ -648,7 +648,7 @@ def test_claude_haiku_5_5_bills_under_openrouter():
 def test_direct_claude_bills_under_anthropic():
     # Sonnet and Haiku 5.5 moved to the direct API on 2026-10-17 (#188); rows
     # written before keep the OpenRouter line (tests above). The proactive
-    # agent's Opus 5.5 is not in the catalog but is a direct Claude id too.
+    # agent's current and historical Opus IDs also use the direct API.
     from smarter_dev.web.api_native.chat_conversations import _normalized_model_identity
 
     for wire, key in (
@@ -661,12 +661,9 @@ def test_direct_claude_bills_under_anthropic():
             key,
             wire,
         )
-    assert provider_key_from_model_name("claude-opus-5-5") == "anthropic"
-    assert _normalized_model_identity("claude-opus-5-5") == (
-        "anthropic",
-        "claude-opus-5-5",
-        "claude-opus-5-5",
-    )
+    for wire in ("claude-opus-5-5", "claude-opus-5-6"):
+        assert provider_key_from_model_name(wire) == "anthropic"
+        assert _normalized_model_identity(wire) == ("anthropic", wire, wire)
     # A flat OpenRouter id from before the move, as reconcile sees it.
     assert _normalized_model_identity("anthropic/claude-haiku-5.5") == (
         "openrouter",

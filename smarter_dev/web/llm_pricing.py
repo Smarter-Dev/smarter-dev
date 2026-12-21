@@ -567,8 +567,8 @@ _patch_provider(
 # ---------------------------------------------------------------------------
 # Claude, direct from Anthropic
 # ---------------------------------------------------------------------------
-# The 5.5 generation on our own Claude key (#188). USD per million tokens from
-# https://platform.claude.com/docs/en/about-claude/pricing (2026-10-17).
+# Direct Claude pricing (#188, #582). USD per million tokens from
+# https://platform.claude.com/docs/en/about-claude/pricing.
 #
 # Cache writes are priced at the 1-HOUR rate (2x input), not the 5-minute one
 # (1.25x). Every breakpoint model_router sends to these models is a 1-hour
@@ -576,10 +576,16 @@ _patch_provider(
 # usage ledger keeps one cache-write count with no TTL split. If a 5-minute
 # breakpoint is ever added, that ledger needs the split first.
 #
-# Cache reads on Opus and Sonnet 5.5 are 0.05x input ($0.20 and $0.10);
-# Haiku 5.5 keeps 0.1x. genai-prices also knows these ids but prices writes at
-# the 5-minute rate, so this table is consulted first.
+# Cache reads on Opus 5.5/5.6 and Sonnet 5.5 are 0.05x input ($0.20 and $0.10);
+# Haiku 5.5 keeps 0.1x. Use this table before genai-prices, which assumes
+# 5-minute cache writes.
 _ANTHROPIC_PRICES: dict[str, types.ModelPrice] = {
+    "claude-opus-5-6": types.ModelPrice(
+        input_mtok=Decimal("4.00"),
+        output_mtok=Decimal("20.00"),
+        cache_read_mtok=Decimal("0.20"),
+        cache_write_mtok=Decimal("8.00"),
+    ),
     "claude-opus-5-5": types.ModelPrice(
         input_mtok=Decimal("4.00"),
         output_mtok=Decimal("20.00"),

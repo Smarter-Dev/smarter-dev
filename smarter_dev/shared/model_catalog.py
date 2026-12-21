@@ -875,7 +875,7 @@ def get_model(key: str) -> CatalogModel | None:
 def direct_claude_model(model_id: str) -> CatalogModel:
     """An ad-hoc catalog entry for a Claude id the catalog does not list.
 
-    Config can name any Claude id (``PROACTIVE_AGENT_MODEL=claude-opus-5-5``);
+    Config can name any Claude id (``PROACTIVE_AGENT_MODEL=claude-opus-5-6``);
     this routes it through the same direct-Anthropic branch as the catalog's
     Claude models, keys, caching and all. Forced tool choice stays off: every
     current Claude generation either rejects it or does not need it.

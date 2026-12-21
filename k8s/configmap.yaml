@@ -34,9 +34,9 @@ data:
   # All worker replicas must accept source_message_ids before enabling this.
   # The worker rechecks each summary source against current privacy choices.
   PROACTIVE_SEND_SOURCE_MESSAGE_IDS: "true"
-  # Claude Opus 5.5 on the direct Anthropic key since 2026-10-17 (#199); read by
-  # the bot's embedded guilds and the proactive-agent deployment alike.
-  PROACTIVE_AGENT_MODEL: "claude-opus-5-5"
+  # Claude Opus 5.6 via Anthropic. This sets the live model for both
+  # the embedded bot and the proactive-agent deployment.
+  PROACTIVE_AGENT_MODEL: "claude-opus-5-6"
   PROACTIVE_WATCHER_MODEL: "typesafe:jev-1.16.0"
   PROACTIVE_SKIM_MODEL: "claude-haiku-5-5"
 

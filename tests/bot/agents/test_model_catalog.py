@@ -178,7 +178,7 @@ def test_retired_keys_resolve_to_a_live_model_in_one_step():
 
 
 def test_proactive_agent_model_is_attributed_to_anthropic():
-    """Opus 5.5 is not in the catalog, but its spend still files under Anthropic.
+    """Opus 5.6 is not in the catalog, but its spend still files under Anthropic.
 
     ``_normalized_model_identity`` attributes a wire id to a provider when
     writing usage rows; a bare ``claude-*`` id is the direct Anthropic API.
@@ -188,13 +188,13 @@ def test_proactive_agent_model_is_attributed_to_anthropic():
     from smarter_dev.bot.plugins.proactive import DEFAULT_AGENT_MODEL
     from smarter_dev.web.api_native.chat_conversations import _normalized_model_identity
 
-    assert DEFAULT_AGENT_MODEL == "claude-opus-5-5"
+    assert DEFAULT_AGENT_MODEL == "claude-opus-5-6"
     assert not [m for m in MODEL_CATALOG if m.model_id == DEFAULT_AGENT_MODEL]
     assert catalog_model_for_id(DEFAULT_AGENT_MODEL).provider is ModelProvider.ANTHROPIC
     assert _normalized_model_identity(DEFAULT_AGENT_MODEL) == (
         "anthropic",
-        "claude-opus-5-5",
-        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-opus-5-6",
     )
 
 

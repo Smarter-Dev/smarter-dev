@@ -40,7 +40,7 @@ from smarter_dev.web.models import UsageCostRow
 from tests.bot.proactive_plugin_test import _fake_bot
 from tests.bot.proactive_plugin_test import _StubSettingsService
 
-AGENT = "claude-opus-5-5"
+AGENT = "claude-opus-5-6"
 NOTE = RequestUsage(input_tokens=90_000, output_tokens=700)
 FIRST = RequestUsage(input_tokens=20_000, output_tokens=30, cache_write_tokens=19_000)
 SECOND = RequestUsage(input_tokens=20_500, output_tokens=50, cache_read_tokens=19_000)

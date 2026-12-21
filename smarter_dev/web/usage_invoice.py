@@ -132,7 +132,8 @@ _PROVIDER_BY_FLAT_MODEL_ID.setdefault("claude-haiku-4-5", "anthropic")
 # before the move still carry the OpenRouter ids.
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("anthropic/claude-sonnet-5.5", "openrouter")
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("anthropic/claude-haiku-5.5", "openrouter")
-# Not in the chat catalog, but the proactive agent can run it from config.
+# The proactive agent and admin handlers use Opus outside the chat catalog.
+_PROVIDER_BY_FLAT_MODEL_ID.setdefault("claude-opus-5-6", "anthropic")
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("claude-opus-5-5", "anthropic")
 
 # Provider key -> human display label.

@@ -169,15 +169,23 @@ def test_a_forced_claude_entry_keeps_the_library_profile(monkeypatch):
 
 
 def test_claude_ids_outside_the_catalog_route_direct(monkeypatch):
-    # e.g. PROACTIVE_AGENT_MODEL=claude-opus-5-5 in the embedded bot.
+    # e.g. PROACTIVE_AGENT_MODEL=claude-opus-5-6 in the embedded bot.
     from pydantic_ai.models.anthropic import AnthropicModel
 
     from smarter_dev.bot.agents.chat_agent import build_agent_model
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "ant-secret")
-    model = build_agent_model("claude-opus-5-5")
+    model = build_agent_model("claude-opus-5-6")
     assert isinstance(model, AnthropicModel)
-    assert model.model_name == "claude-opus-5-5"
+    assert model.model_name == "claude-opus-5-6"
+    assert model.profile["thinking_always_enabled"] is True
+    assert model.profile["anthropic_binds_thinking_blocks"] is True
+    assert model.profile["anthropic_disallows_budget_thinking"] is True
+    assert model.profile["anthropic_supports_fast_speed"] is False
+    assert (
+        build_agent_model("claude-opus-5-5").profile["anthropic_supports_fast_speed"]
+        is True
+    )
     assert model.profile["supports_forced_tool_choice"] is False
     assert model.settings == model_router.ANTHROPIC_CACHE_SETTINGS
 

@@ -67,13 +67,14 @@ from smarter_dev.bot.proactive.types import ActivationContext  # noqa: E402
 from smarter_dev.bot.proactive.types import FixtureMessage  # noqa: E402
 from smarter_dev.bot.proactive.types import injected_response_message  # noqa: E402
 from smarter_dev.bot.proactive.watcher import SkimRunner  # noqa: E402
+from smarter_dev.bot.proactive.watcher import merge_usage  # noqa: E402
 from smarter_dev.bot.proactive.windows import two_pass_windows  # noqa: E402
 
 eval_prices.install()
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 RUNS_DIR = DATA_DIR / "runs"
-DEFAULT_AGENT_MODEL = "claude-opus-5-5"
+DEFAULT_AGENT_MODEL = "claude-opus-5-6"
 DEFAULT_WATCHER_MODEL = "z-ai/glm-5.3-flash"
 DEFAULT_SKIM_MODEL = DEFAULT_WATCHER_MODEL
 
@@ -166,7 +167,7 @@ async def run_guildwide(args: argparse.Namespace) -> None:
     async def compaction_summarize(messages) -> str:
         dumped = ModelMessagesTypeAdapter.dump_json(messages).decode()
         summary, usage = await skim.skim(dumped)
-        print(f"history compaction: {usage}", file=sys.stderr, flush=True)
+        merge_usage(agent_runner.unreported_usage, skim_model_id, usage)
         return summary
 
     agent_runner = KimiAgentRunner(
@@ -284,16 +285,7 @@ async def run_guildwide(args: argparse.Namespace) -> None:
             result = await consumer.consume(context)
             details.update(result.details or {})
             for model, usage in (result.usage_by_model or {}).items():
-                merged = usage_by_model.setdefault(
-                    model,
-                    {
-                        "input_tokens": 0,
-                        "output_tokens": 0,
-                        "cache_read_tokens": 0,
-                    },
-                )
-                for key, value in usage.items():
-                    merged[key] = merged.get(key, 0) + value
+                merge_usage(usage_by_model, model, usage)
 
             for response_index, response in enumerate(result.responses):
                 response_channel_id = response.channel_id or channel.channel_id

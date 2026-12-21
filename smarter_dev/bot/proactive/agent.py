@@ -58,6 +58,7 @@ from smarter_dev.shared.claude_thinking import drop_other_models_claude_thinking
 from smarter_dev.shared.claude_thinking import strip_claude_thinking
 from smarter_dev.shared.claude_thinking import without_thinking
 from smarter_dev.shared.exception_logging import log_exception
+from smarter_dev.shared.model_router import RejectSchemaFailure
 from smarter_dev.shared.usage_meter import UsageMeter
 
 TOOL_CALL_LIMIT = 8
@@ -363,7 +364,7 @@ def build_kimi_agent(
         deps_type=deps_type,
         output_type=str,
         system_prompt=system_prompt,
-        capabilities=[ProcessHistory(history_by_current_choices)],
+        capabilities=[ProcessHistory(history_by_current_choices), RejectSchemaFailure()],
     )
 
     @agent.tool

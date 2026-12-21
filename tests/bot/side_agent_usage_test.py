@@ -703,7 +703,7 @@ async def test_message_gate_short_circuits_post_nothing(api, gate_model):
 
 
 _TARGET = PurgeTarget(user_id=KAI, names=("kai",))
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 
 
 def _chat_answer(*summaries: str):

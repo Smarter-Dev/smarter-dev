@@ -4,7 +4,7 @@ A fold at the end of a quiet hour turns the history (H tokens) into a memory
 note (N tokens). It costs one request that reads the history from the cache
 and writes the note; it saves the next wake having to write that history into
 a cache that has by then expired, which is the common case after an idle
-hour. Per million tokens, Claude Opus 5.5 (smarter_dev/web/llm_pricing.py):
+hour. Per million tokens, Claude Opus 5.6 (smarter_dev/web/llm_pricing.py):
 
     input $4, output $20, cache read $0.20, 1-hour cache write $8
 
@@ -47,7 +47,7 @@ worker's is 34,919):
 
 from __future__ import annotations
 
-# Claude Opus 5.5, dollars per million tokens.
+# Claude Opus 5.6, dollars per million tokens.
 INPUT_PRICE = 4.0
 OUTPUT_PRICE = 20.0
 CACHE_READ_PRICE = 0.20

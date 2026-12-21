@@ -18,7 +18,9 @@ reasoning settings.
 | Timeout announcement | `claude-haiku-5-5` | `UTILITY_MODEL_KEY` |
 | ForumMonitorAgent | `claude-haiku-5-5` | `UTILITY_MODEL_KEY` |
 | Moderation triage | `claude-haiku-5-5` | `UTILITY_MODEL_KEY` |
-| Proactive agent | `claude-opus-5-5` | `PROACTIVE_AGENT_MODEL` (bot and proactive-agent deployment) |
+| Admin handler author | `claude-opus-5-6` | `HANDLER_ADMIN_AUTHOR_MODEL` (high effort) |
+| Admin handler judges | `claude-opus-5-6` | `HANDLER_ADMIN_JUDGE_MODEL` and `HANDLER_ADMIN_SECOND_JUDGE_MODEL` (medium effort, duplicate IDs run once) |
+| Proactive agent | `claude-opus-5-6` | `PROACTIVE_AGENT_MODEL` (bot and proactive-agent deployment) |
 
 The six utility agents ran on DSPy until 2026-10 and read `LLM_FAST_MODEL`
 (help, tldr, streak, timeout) and `LLM_MEDIUM_MODEL` (forum, moderation).
@@ -88,9 +90,14 @@ OPENROUTER_API_KEY=your_openrouter_key    # OpenRouter models
 
 Every Claude model calls Anthropic's API directly: the catalogue's Sonnet 5.5
 and Haiku 5.5, and any other `claude-*` id named in config (for example a
-`PROACTIVE_AGENT_MODEL` of `claude-opus-5-5`). The key is `ANTHROPIC_API_KEY`,
+`PROACTIVE_AGENT_MODEL` of `claude-opus-5-6`). The key is `ANTHROPIC_API_KEY`,
 with `CLAUDE_API_KEY` as a fallback name; in Kubernetes it comes from
 `smarter-dev-secrets` key `anthropic-api-key`.
+
+Opus 5.6 requires 30-day data retention and does not support zero data
+retention or fast mode. It uses adaptive thinking. When switching models,
+the proactive agent sends only the new model's signed thinking blocks and
+keeps the original history intact.
 
 Requests cache the tool definitions, the system prompt and the newest message
 with 1-hour breakpoints (`ANTHROPIC_CACHE_SETTINGS` in

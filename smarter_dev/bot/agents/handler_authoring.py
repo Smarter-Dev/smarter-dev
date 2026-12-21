@@ -5,12 +5,12 @@ in the live user-interaction context — so a *triggered* execution, which runs 
 the worker, structurally has no path to this code. That is the "triggered
 executions can't author" invariant, enforced by where the code lives.
 
-Pipeline: the Author (member tier Claude Haiku 5.5; admin tier Claude Opus 5.5 at
+Pipeline: the Author (member tier Claude Haiku 5.5; admin tier Claude Opus 5.6 at
 high reasoning) sees the existing named handlers and returns a structured plan
 — edit one of them or create a new, named one — or marks the request
 infeasible; the host-side :mod:`~smarter_dev.web.handler_lint` rejects opaque
 blobs / dynamic execution; the Judge (member tier Claude Haiku 5.5; admin tier
-Claude Opus 5.5, with an optional second judge, any-reject-wins) reviews the script as inert
+Claude Opus 5.6, with an optional second judge, any-reject-wins) reviews the script as inert
 data and APPROVEs or REJECTs. The author and judge callables are injectable so
 the orchestration is unit-testable without any model calls.
 
@@ -48,11 +48,13 @@ from pydantic_ai.settings import ModelSettings
 
 from smarter_dev.bot.services.usage_reporter import metered
 from smarter_dev.shared.config import get_settings
+from smarter_dev.shared.credentials import require_credential
 from smarter_dev.shared.model_catalog import MODEL_CATALOG
 from smarter_dev.shared.model_catalog import CatalogModel
 from smarter_dev.shared.model_catalog import ModelProvider
 from smarter_dev.shared.model_catalog import ReasoningLevel
 from smarter_dev.shared.model_catalog import direct_claude_model
+from smarter_dev.shared.model_router import RejectSchemaFailure
 from smarter_dev.shared.model_router import agent_retries_for
 from smarter_dev.shared.model_router import build_model_for
 from smarter_dev.shared.model_router import model_settings_for
@@ -62,7 +64,6 @@ from smarter_dev.web.handler_schedule import ScheduleError
 from smarter_dev.web.handler_schedule import validate_time_trigger_settings
 from smarter_dev.web.models import ADMIN_HANDLER_TRIGGER_TYPES
 from smarter_dev.web.models import HANDLER_TRIGGER_TYPES
-from smarter_dev.shared.credentials import require_credential
 
 logger = logging.getLogger(__name__)
 
@@ -633,7 +634,7 @@ def _build_configured_model(model_id: str) -> Model:
 
     These models are configured by wire id. A catalog id routes through the
     shared model router (Claude Haiku 5.5, the member author and judge default,
-    is served by Anthropic, as is Claude Opus 5.5, the admin default), as does
+    is served by Anthropic, as is Claude Opus 5.6, the admin default), as does
     any other Claude id; anything else is assumed to be a Gemini id.
     """
     catalog_model = _handler_catalog_model(model_id)
@@ -667,15 +668,17 @@ def _handler_model_settings(
         if catalog_model.provider is ModelProvider.ANTHROPIC and not (
             settings and "anthropic_effort" in settings
         ):
-            # A Claude id the catalog does not list (Opus 5.5, the admin
+            # A Claude id the catalog does not list (Opus 5.6, the admin
             # default) has no reasoning ladder, so model_settings_for returns
             # None, or only the cache flag; send adaptive thinking at the
             # requested effort ourselves rather than the Gemini dialect, which
             # Anthropic would not read.
+            # Keep the model's 1-hour breakpoint for authors. Passing True
+            # would silently change the message write to a 5-minute one.
             return AnthropicModelSettings(
+                **(settings or {}),
                 anthropic_thinking={"type": "adaptive"},
                 anthropic_effort=reasoning_level.value,
-                anthropic_cache_messages=cache_messages,
             )
         if settings is not None:
             return settings
@@ -711,6 +714,7 @@ def _get_author_agent() -> Agent[_AuthorDeps, HandlerPlan]:
             model_settings=_handler_model_settings(
                 get_settings().handler_author_model, ReasoningLevel.MEDIUM
             ),
+            capabilities=[RejectSchemaFailure()],
             retries=_handler_retries(get_settings().handler_author_model),
         )
     return _author_agent
@@ -728,6 +732,7 @@ def _get_judge_agent() -> Agent[None, JudgeVerdict]:
                 ReasoningLevel.MEDIUM,
                 cache_messages=False,
             ),
+            capabilities=[RejectSchemaFailure()],
             retries=_handler_retries(get_settings().handler_judge_model),
         )
     return _judge_agent
@@ -961,6 +966,7 @@ def _get_admin_author_agent() -> Agent[_AdminAuthorDeps, AdminHandlerPlan]:
             model_settings=_handler_model_settings(
                 admin_author_model, ReasoningLevel.HIGH
             ),
+            capabilities=[RejectSchemaFailure()],
             retries=_handler_retries(admin_author_model),
         )
     return _admin_author_agent
@@ -975,6 +981,7 @@ def _get_admin_judge_agent(model_id: str) -> Agent[None, JudgeVerdict]:
             model_settings=_handler_model_settings(
                 model_id, ReasoningLevel.MEDIUM, cache_messages=False
             ),
+            capabilities=[RejectSchemaFailure()],
             retries=_handler_retries(model_id),
         )
     return _admin_judge_agents[model_id]

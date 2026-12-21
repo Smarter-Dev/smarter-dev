@@ -299,13 +299,13 @@ class TestPostProactiveWakeUsage:
     def test_claude_cache_writes_are_stored_and_priced(
         self, proactive_settings_client: TestClient, session_mock: AsyncMock
     ):
-        # The proactive agent on Opus 5.5 (#188): writes ride in the entry
+        # The proactive agent on Opus 5.6: writes ride in the entry
         # and are priced at the 1-hour rate, inside input_tokens.
         session_mock.scalar.return_value = None
         payload = _usage_payload(
             entries=[
                 {
-                    "model_id": "claude-opus-5-5",
+                    "model_id": "claude-opus-5-6",
                     "operation": "agent",
                     "input_tokens": 1_000_000,
                     "output_tokens": 100_000,
@@ -320,7 +320,7 @@ class TestPostProactiveWakeUsage:
         assert response.status_code == 200
         (row,) = [call.args[0] for call in session_mock.add.call_args_list]
         assert row.provider_key == "anthropic"
-        assert row.model_id == "claude-opus-5-5"
+        assert row.model_id == "claude-opus-5-6"
         assert row.cache_read_tokens == 500_000
         assert row.cache_write_tokens == 200_000
         # 300K at $4 + 500K reads at $0.20 + 200K writes at $8 + 100K out at $20.
