@@ -16,7 +16,7 @@ help prepare or check a step, but does not run mutations.
 
 | | Stores |
 | --- | --- |
-| **Purge (agent)** | Everything the chat bot holds about the person: the guild memory, behavior, personality and facts blocks, pending notes and retained revisions, both agents' working histories and their compaction summaries, the proactive recovery copy and watch instructions, and the external worker's history. The agent does the edit; see step 4. |
+| **Purge (agent)** | Everything the chat bot holds about the person: the guild memory, behavior, personality and facts blocks, pending notes and retained revisions, both agents' working histories and their compaction summaries, the proactive recovery copy and watch instructions, the external worker's history, and scheduled wake notes. The agent does the edit; see step 4. |
 | **Delete** | Bytes balances, squad memberships, quest and challenge submissions and quest progress, member activity dates, forum subscriptions, campaign signups, `/help` and `/tldr` records they started, legacy `/scan` profiles, rate-limit and DM caches, bot API security log rows whose request named them (until #81's migration drops that table), and their site account with its chat, attachments, searches, resources questions, profile, linked logins (and their stored Discord tokens), push subscriptions, roles, API keys, second-factor enrollments, OAuth consent grants, republish links and membership rows. Also these, which can outlast the limits under "Ages out": AI error messages that name them, the running topic and notes of engagements that name them, entries in automation memory that carry them, automation jobs about them still waiting in Skrift's job stores (and any not yet pruned), AI agent sessions that mention them, and their site jobs. |
 | **Anonymise** | Rows other people share. Bytes transfers the person sent or received keep their amount and date for the other member, with the person's id and username replaced and the reason cleared. Chat engagements they started lose the starter's id and username. Usage cost rows lose their Discord id and details. Legacy `/scan` usage rows lose their user id. Chat agent turns and handler runs have the person's id and names replaced where they stand as values; forum agent responses have the author's display name replaced. Site page revisions they wrote lose their author when the account is deleted. What an admin set up (automations, admin and channel handlers, forum agents, campaigns, scheduled and repeating messages, squad sales, extension installs) keeps working, with their id, names and email replaced by `DELETED` where it records who set it up; a privacy purge they requested loses its requester. |
 | **Keep** | Moderation history: `moderation_actions`, the moderation gateway's incidents, incident links, reason and note entries and operations (ids and the system's own words, no message text), the bot's posts in the guild's moderation and audit log channels, and the moderator's `reason` copied into `handler_runs` rows of moderation triggers. Anonymised billing: usage cost rows with no person linked (the membership rows are deleted with the account; Polar keeps its payment records under its own terms). A bare receipt that the request was completed. The person's Discord id alone in `chat_bot_blocked_users`, written by the purge in step 4, so the chat bot sees their messages only as `[BLOCKED BY USER]` and does not respond to them. |
@@ -273,6 +273,7 @@ UNION ALL SELECT 'moderation_member_locks (lease, expires)', count(*) FROM moder
 UNION ALL SELECT 'chat memory mentions (agent purge)', count(*) FROM chat_agent_guild_memory WHERE content LIKE '%' || :'did' || '%' OR behavior LIKE '%' || :'did' || '%' OR personality LIKE '%' || :'did' || '%' OR facts LIKE '%' || :'did' || '%'
 UNION ALL SELECT 'memory revisions mentioning (agent purge)', count(*) FROM chat_agent_memory_revisions WHERE content LIKE '%' || :'did' || '%' OR behavior LIKE '%' || :'did' || '%' OR personality LIKE '%' || :'did' || '%' OR facts LIKE '%' || :'did' || '%'
 UNION ALL SELECT 'memory notes mentioning (agent purge)', count(*) FROM chat_agent_memory_notes WHERE content LIKE '%' || :'did' || '%'
+UNION ALL SELECT 'scheduled wake notes (agent purge)', count(*) FROM proactive_scheduled_wakes WHERE note LIKE '%' || :'did' || '%'
 UNION ALL SELECT 'proactive histories mentioning (agent purge)', count(*) FROM proactive_agent_histories WHERE history::text LIKE '%' || :'did' || '%';
 ROLLBACK;
 ```
@@ -388,7 +389,12 @@ still being deleted, wait and run the check again; do not start a purge.
    histories, topics and notes, and the external worker's history with its
    recovery and legacy copies, are folded into new summaries without them
    and the raw messages dropped. Watch instructions are reviewed the same
-   way. The runtimes discard the guild's queued wake, pending, batch and
+   way. The memory pass and the history acknowledgements also delete every
+   pending or claimed reminder in the guild from `proactive_scheduled_wakes`,
+   including reminders whose notes do not mention the person. A final pass
+   that edits or drops memory notes clears reminders again. Dead letters
+   keep only operational metadata for 48 hours, without notes or Discord IDs.
+   The runtimes discard the guild's queued wake, pending, batch and
    dead-letter entries; the shadow and control keys and the event log are
    not rewritten, and the check reports whatever is left.
 4. Wait while the status moves through `queued`, `waiting_for_runtimes`,

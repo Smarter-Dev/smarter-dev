@@ -790,8 +790,13 @@ async def test_a_stopped_run_writes_nothing(db_session, session_factory):
 async def test_the_final_notes_pass_reviews_new_and_mentioning_notes_only(
     db_session, session_factory
 ):
+    from sqlalchemy import select
     from smarter_dev.web.chat_memory_purge import purge_guild_notes
+    from smarter_dev.web.models import ProactiveScheduledWake
 
+    db_session.add(ProactiveScheduledWake(
+        guild_id=_GUILD, channel_id=_CHANNEL, note="Check the build", due_at=_NOW
+    ))
     for content, created in (
         ("nia is old news.", _NOW - timedelta(days=3)),
         (KAI_NOTE, _NOW - timedelta(days=3)),
@@ -815,6 +820,7 @@ async def test_the_final_notes_pass_reviews_new_and_mentioning_notes_only(
     reviewed = sorted(content for content_pair in agent.contexts for _, content in content_pair.notes)
     assert reviewed == sorted([KAI_NOTE, "someone new asked about embedded rust."])
     assert result.notes_dropped == 1
+    assert await db_session.scalar(select(ProactiveScheduledWake)) is None
 
 
 def test_a_segment_carrying_the_id_cannot_be_kept_even_with_a_reason():

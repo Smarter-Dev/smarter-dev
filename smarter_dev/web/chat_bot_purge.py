@@ -100,6 +100,7 @@ from smarter_dev.web.models import ChatBotReplyMentionSetting
 from smarter_dev.web.models import ProactiveAgentHistory
 from smarter_dev.web.models import ProactiveChannelSettings
 from smarter_dev.web.models import ProactiveRecipe
+from smarter_dev.web.models import ProactiveScheduledWake
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,10 @@ MAX_COMMAND_GUILDS = 500
 
 # The stores that make up a guild's memory: a check hit here flags the guild.
 MEMORY_STORES = frozenset(
-    {"chat_agent_guild_memory", "chat_agent_memory_notes", "chat_agent_memory_revisions"}
+    {
+        "chat_agent_guild_memory", "chat_agent_memory_notes",
+        "chat_agent_memory_revisions", "proactive_scheduled_wakes",
+    }
 )
 SessionFactory = Callable[[], contextlib.AbstractAsyncContextManager[AsyncSession]]
 
@@ -694,6 +698,7 @@ async def affected_guild_ids(session: AsyncSession) -> list[str]:
         ChatAgentMemoryRevision.guild_id,
         ProactiveChannelSettings.guild_id,
         ProactiveAgentHistory.guild_id,
+        ProactiveScheduledWake.guild_id,
         ChatAgentEngagement.guild_id,
     ):
         guilds.update(g for g in (await session.scalars(select(column).distinct())).all() if g)
@@ -1125,9 +1130,19 @@ async def record_ack(
         select(ChatBotPurgeRequest)
         .where(ChatBotPurgeRequest.run_id == run_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if request is None or request.status == STATUS_CLOSED:
         return None
+    # A wake already in progress during the memory pass may have written a
+    # new reminder. Clear that gap on the first real history ack per runtime.
+    previous = (request.steps.get(ack.component) or {}).get(ack.guild_id)
+    if ack.guild_id in request.steps.get("guild_ids", []) and (
+        not previous or previous.get("synthetic") or previous.get("outcome") == "failed"
+    ):
+        await session.execute(
+            delete(ProactiveScheduledWake).where(ProactiveScheduledWake.guild_id == ack.guild_id)
+        )
     request.steps.setdefault(ack.component, {})[ack.guild_id] = ack.model_dump(
         exclude={"component", "guild_id"}
     )
@@ -1328,6 +1343,14 @@ async def scan_stores(session: AsyncSession, redis, target: PurgeTarget) -> dict
         )
         if hit:
             remains.append(hit)
+    live_wakes = select(ProactiveScheduledWake).where(ProactiveScheduledWake.note.is_not(None))
+    for wake in (await session.scalars(live_wakes)).all():
+        checked += 1
+        ids, names = target.value_hits(wake.note)
+        hit = _hit("proactive_scheduled_wakes", f"wake:{wake.id}", ids, names, wake.guild_id)
+        if hit:
+            remains.append(hit)
+
     for history in (await session.scalars(select(ProactiveAgentHistory))).all():
         checked += 1
         ids, names = target.value_hits(history.history)

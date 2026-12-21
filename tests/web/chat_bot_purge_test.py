@@ -1607,3 +1607,39 @@ async def test_an_unreadable_enforcing_value_means_not_enforcing(redis):
     assert status["bot"]["revision"] is None and status["bot"]["unreadable"] == 1
     assert status["worker"]["revision"] == 5
     assert "Not enforcing the block list yet: bot" in start_refusal(status)
+
+
+async def test_purge_discovers_wake_only_guild_and_clears_in_flight_writes(
+    db_session, session_factory, redis
+):
+    from smarter_dev.web.models import ProactiveScheduledWake
+
+    def reminder():
+        return ProactiveScheduledWake(
+            guild_id=_GUILD, channel_id=_GUILD, due_at=_NOW, note="Follow up on the build"
+        )
+
+    db_session.add(reminder())
+    await db_session.commit()
+    request = await _open(db_session)
+    await _enforce(redis, 1)
+    assert await run_purge(
+        request.id,
+        request.run_id,
+        session_factory=session_factory,
+        redis=redis,
+        now=lambda: _NOW,
+        agent=_ScriptedAgent(),
+        sleep=_no_sleep,
+    ) == STATUS_AWAITING_ACKS
+    assert await db_session.scalar(select(ProactiveScheduledWake)) is None
+
+    # A still-running model wrote after the memory pass. The worker's
+    # history ack clears it, and replaying that ack spares later work.
+    ack = _ack(component="worker", guild_id=_GUILD, outcome="purged")
+    for replay in (False, True):
+        db_session.add(reminder())
+        await db_session.commit()
+        await record_ack(db_session, request.run_id, ack)
+        await db_session.commit()
+        assert (await db_session.scalar(select(ProactiveScheduledWake)) is not None) == replay

@@ -294,13 +294,14 @@ allowed — that is a keyword watch, not a command.
   it keeps only the recipe's name. The purge's check searches every recipe and lists one that
   holds the person's ID or a name, which keeps the request in review until an
   admin edits it by hand and runs the check again. No age bound.
-- The chat agent's own memory. Three tables, exempt for two different reasons:
+- The chat agent's own memory and scheduled reminders follow these retention rules.
 
-  | Table | What it holds | Why it is exempt |
+  | Table | What it holds | Retention |
   | --- | --- | --- |
   | `chat_agent_guild_memory` | One ≤2000-character markdown document per guild: who the people here are to the bot, the running jokes, the opinions it has formed. Beside it, a ≤750-character behavior block (how the bot has learned to act there) a ≤250-character personality block (who it is there) and a ≤1000-character facts block (durable facts about the bot, its setup and the server, kept until superseded or no longer true). | Prose the bot wrote about itself, not message text it read. |
   | `chat_agent_memory_revisions` | The last five nights of that document and its three blocks, per guild. | Same — it is the history of the bot's own writing. |
   | `chat_agent_memory_notes` | Notes the bot keeps mid-conversation, in its own words. | Deleted outright by the nightly job that folds them into the document, so they normally live under a day. A note about someone on the block list (below) is deleted by the same job without being folded in. A night whose dream fails keeps its notes for the next night, and a guild whose memory is paused (below) keeps them while the dream that consumes them is skipped. Only the proactive agent dreams, and only the guilds it runs, by the rule the bot's `execution_mode_for` uses: a guild on `PROACTIVE_AGENT_EMBEDDED_GUILD_IDS` is not the agent's; else one on `PROACTIVE_AGENT_EXTERNAL_GUILD_IDS` is; else one on `PROACTIVE_AGENT_SHADOW_GUILD_IDS` is not; else `PROACTIVE_AGENT_EXECUTION_MODE` decides (`external` means the agent's). No dream will ever consume a note in a guild the agent does not run, so the hourly retention job deletes such a note once it is 2 days old (the `unowned_memory_notes` pass, `delete_unowned_memory_notes` in `smarter_dev/web/retention.py`), paused or not. It does nothing when the mode is unset or invalid, when the mode is not `external` and the external list is empty, or when the mode is `external` and no guild is on the embedded or shadow list. |
+  | `proactive_scheduled_wakes` | One-shot reminders in the agent's own words, up to 500 characters, scheduled at most 31 days ahead. | Completion, cancellation and privacy purge delete reminders. The hourly `delete_unowned_memory_notes` sweep removes all reminders for unowned guilds under the same ownership rules as memory notes. The first page of each worker poll deletes live reminders more than seven days overdue and trims dead letters after 48 hours. Dead letters contain no notes or Discord IDs. |
 
   The rule the bot is held to when writing any of it is *remember the person,
   not the transcript*: no verbatim quotes, and nothing private, sensitive, or
