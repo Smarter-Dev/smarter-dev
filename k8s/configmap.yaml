@@ -31,6 +31,9 @@ data:
   PROACTIVE_AGENT_SHADOW_GUILD_IDS: ""
   PROACTIVE_AGENT_EXTERNAL_GUILD_IDS: "733364234141827073,644299523686006834"
   PROACTIVE_AGENT_EMBEDDED_GUILD_IDS: ""
+  # All worker replicas must accept source_message_ids before enabling this.
+  # The worker rechecks each summary source against current privacy choices.
+  PROACTIVE_SEND_SOURCE_MESSAGE_IDS: "true"
   # Claude Opus 5.5 on the direct Anthropic key since 2026-10-17 (#199); read by
   # the bot's embedded guilds and the proactive-agent deployment alike.
   PROACTIVE_AGENT_MODEL: "claude-opus-5-5"
