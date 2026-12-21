@@ -64,7 +64,8 @@ deleted outright by the nightly dream that consumes them, so they live
 well under a day by construction and never reach a retention cutoff. The one
 exception is a guild the proactive agent does not own
 (``PROACTIVE_AGENT_EXTERNAL_GUILD_IDS``): no dream runs there, so
-``delete_unowned_memory_notes`` removes its notes after two days. Adding a
+``delete_unowned_memory_notes`` removes its notes after two days and clears
+its scheduled wakes on the first sweep without an owner. Adding a
 scrubber for any of the three needs the same explicit sign-off the exemption
 got, plus a matching row in ``docs/data-retention.md``.
 
@@ -119,6 +120,7 @@ from smarter_dev.web.models import (
     ModerationOutbox,
     ModerationShadowDecision,
     ProactiveAgentHistory,
+    ProactiveScheduledWake,
     SpamRingIncident,
 )
 from smarter_dev.shared.message_content import redact_model_message_parts
@@ -372,7 +374,7 @@ def _guild_ids(name: str) -> set[str]:
 async def delete_unowned_memory_notes(
     session: AsyncSession, cutoff: datetime, now: datetime
 ) -> int:
-    """Delete chat memory notes no dream will ever fold in.
+    """Delete unowned scheduled wakes and memory notes no dream will fold in.
 
     Only the proactive agent dreams, and only the guilds it runs. Which those
     are follows ``ProactiveAgentPlugin.execution_mode_for``: a guild on the
@@ -395,17 +397,21 @@ async def delete_unowned_memory_notes(
         pinned = embedded | (shadow - external)
         if not pinned:
             return 0
-        unowned = ChatAgentMemoryNote.guild_id.in_(pinned)
+        unowned_notes = ChatAgentMemoryNote.guild_id.in_(pinned)
+        unowned_wakes = ProactiveScheduledWake.guild_id.in_(pinned)
     elif mode in ("embedded", "shadow") and external:
-        unowned = ChatAgentMemoryNote.guild_id.not_in(external)
+        unowned_notes = ChatAgentMemoryNote.guild_id.not_in(external)
+        unowned_wakes = ProactiveScheduledWake.guild_id.not_in(external)
     else:
         return 0
-    result = await session.execute(
+    # A future or leased reminder must not fire if ownership changes back.
+    wakes = await session.execute(delete(ProactiveScheduledWake).where(unowned_wakes))
+    notes = await session.execute(
         delete(ChatAgentMemoryNote).where(
-            unowned, ChatAgentMemoryNote.created_at <= now - UNOWNED_NOTE_MAX
+            unowned_notes, ChatAgentMemoryNote.created_at <= now - UNOWNED_NOTE_MAX
         )
     )
-    return result.rowcount or 0
+    return (notes.rowcount or 0) + (wakes.rowcount or 0)
 
 
 async def delete_spam_ring_incidents(

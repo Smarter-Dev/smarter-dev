@@ -3,12 +3,15 @@
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import UUID
+from uuid import uuid4
 
 import pytest
 from litestar.di import Provide
 from litestar.plugins.pydantic import PydanticPlugin
 from litestar.testing import create_async_test_client
+from skrift.auth.services import UserPermissions
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from smarter_dev.web.api_native import proactive_wakes as wakes
@@ -30,18 +33,53 @@ async def client(db_session, test_engine, monkeypatch):
             yield db
 
     monkeypatch.setattr(wakes, "now", lambda: START)
-    original = list(wakes.BOT_API_GUARDS)
-    wakes.BOT_API_GUARDS.clear()
-    try:
-        async with create_async_test_client(
-            route_handlers=[wakes.ProactiveWakesController],
-            plugins=[PydanticPlugin()],
-            dependencies={"db_session": Provide(session)},
-            raise_server_exceptions=True,
-        ) as http:
-            yield http
-    finally:
-        wakes.BOT_API_GUARDS.extend(original)
+    # Exercise the real route guards, substituting only a fixture identity.
+    key = "sk_" + "g" * 40
+    bot = SimpleNamespace(
+        user_id=uuid4(), scoped_permission_list=[], scoped_role_list=[]
+    )
+
+    async def verify(db_session, bearer, client_ip=None):
+        return bot if bearer == key else None
+
+    async def permissions(session, user_id):
+        return UserPermissions(user_id=user_id, permissions={"bot-api"})
+
+    monkeypatch.setattr("skrift.db.services.api_key_service.verify_api_key", verify)
+    monkeypatch.setattr("skrift.auth.services.get_user_permissions", permissions)
+    async with create_async_test_client(
+        route_handlers=[wakes.ProactiveWakesController],
+        plugins=[PydanticPlugin()],
+        dependencies={"db_session": Provide(session)},
+        raise_server_exceptions=True,
+    ) as http:
+        http.app.state.session_maker_class = maker
+        http.headers["Authorization"] = f"Bearer {key}"
+        yield http
+
+
+async def test_no_bot_key_cannot_read_or_claim_wakes(client):
+    del client.headers["Authorization"]
+    assert (await client.get(PATH)).status_code in (401, 403)
+    assert (await client.post(ROOT + "/due")).status_code in (401, 403)
+    assert (await client.post(f"{PATH}/{uuid4()}/claim")).status_code in (401, 403)
+
+
+async def test_overdue_cutoff_is_inclusive_and_stale_pages_cannot_claim(
+    client, monkeypatch
+):
+    expired = (await client.post(PATH, json=NOTE | {"delay_seconds": 1})).json()
+    last = (await client.post(PATH, json=NOTE | {"delay_seconds": 2})).json()
+    monkeypatch.setattr(wakes, "now", lambda: START + timedelta(days=7, seconds=2))
+
+    # A worker holding a prior discovery result cannot bypass the cutoff.
+    assert (await client.post(f"{PATH}/{expired['id']}/claim")).json() is None
+    page = (await client.post(ROOT + "/due?after=1")).json()
+    assert [r["id"] for r in page] == [last["id"]]
+    assert len((await client.get(PATH)).json()) == 2
+    assert (await client.post(ROOT + "/due")).json() == page
+    assert (await client.get(PATH)).json() == [last]
+    assert (await client.post(f"{PATH}/{last['id']}/claim")).json()["attempts"] == 1
 
 
 async def test_boundaries_cap_and_cancel(client):
@@ -79,7 +117,7 @@ async def test_restart_expiry_and_stale_completion(client, monkeypatch):
     assert (await client.post(path + "/claim")).json() is None
     assert (await client.post(ROOT + "/due")).json() == []
     # Restart after a long outage. Discovery never exposes note text.
-    late = START + timedelta(days=33)
+    late = START + timedelta(days=6)
     monkeypatch.setattr(wakes, "now", lambda: late)
     assert (await client.post(ROOT + "/due")).json() == [
         {k: row[k] for k in ("id", "guild_id", "channel_id")}

@@ -49,6 +49,7 @@ from smarter_dev.web.models import (
     HelpConversation,
     ModerationAction,
     ProactiveAgentHistory,
+    ProactiveScheduledWake,
     ChannelHandler,
 )
 from smarter_dev.shared import message_content
@@ -795,6 +796,36 @@ class TestChatAgentMemoryIsExempt:
 
     OLD = NOW - timedelta(days=2, minutes=1)
     RECENT = NOW - timedelta(days=1)
+
+    @pytest.mark.parametrize(
+        ("settings", "kept"),
+        [
+            ({"mode": "external", "embedded": "222", "shadow": "333"}, ["111"]),
+            ({"mode": "shadow", "external": "111,222", "embedded": "222"}, ["111"]),
+            ({"mode": None}, ["111", "222", "333"]),
+        ],
+    )
+    async def test_unowned_wakes_removed_even_if_future_or_claimed(
+        self, db_session, monkeypatch, settings, kept
+    ):
+        self._ownership(monkeypatch, **settings)
+        for guild in ("111", "222", "333"):
+            claimed = guild == "333"
+            db_session.add(
+                ProactiveScheduledWake(
+                    guild_id=guild,
+                    channel_id="444",
+                    note="Check on the build",
+                    due_at=NOW if claimed else NOW + timedelta(days=30),
+                    attempts=int(claimed),
+                    claimed_until=NOW + timedelta(minutes=10) if claimed else None,
+                )
+            )
+        await db_session.flush()
+        result = await run_retention_sweep(db_session, now=NOW)
+        remaining = await db_session.scalars(select(ProactiveScheduledWake.guild_id))
+        assert sorted(remaining) == kept
+        assert result.counts["unowned_memory_notes"] == 3 - len(kept)
 
     async def test_notes_of_unowned_guilds_go_after_two_days(
         self, db_session, monkeypatch

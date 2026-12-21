@@ -36,6 +36,7 @@ LIMIT = 20
 LEASE = timedelta(minutes=10)
 MAX_ATTEMPTS = 3
 PAGE_GUILDS = 50
+CATCH_UP_WINDOW = timedelta(days=7)
 
 
 def now() -> datetime:
@@ -97,6 +98,7 @@ async def visible(
 
 def available(moment: datetime):
     return (
+        Wake.due_at >= moment - CATCH_UP_WINDOW,
         Wake.due_at <= moment,
         Wake.error.is_(None),
         or_(Wake.claimed_until.is_(None), Wake.claimed_until <= moment),
@@ -177,6 +179,11 @@ class ProactiveWakesController(Controller):
         """Page by whole guilds so a busy or embedded guild cannot starve others."""
         moment = now()
         if not after:
+            await db_session.execute(
+                delete(Wake).where(
+                    Wake.error.is_(None), Wake.due_at < moment - CATCH_UP_WINDOW
+                )
+            )
             # Also retire a third attempt whose worker died before reporting.
             await db_session.execute(
                 dead_letter("lease_expired", moment).where(

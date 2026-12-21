@@ -18,6 +18,11 @@ All successes return HTTP 200 and JSON.
 | POST `/guilds/{guild_id}/{id}/claim` | A due reminder with an incremented attempt number and a ten-minute lease, or JSON null if unavailable. |
 | POST `/guilds/{guild_id}/{id}/finish?attempt={n}&success={bool}` | Delete on success. Failures wait out the lease. Returns true for a changed row, false for no change, including a prior purge or a stale attempt. |
 
+The worker can catch up through seven days after the scheduled time.
+A wake more than seven days overdue is dropped and never fires. The first
+page of each poll deletes those rows. The hourly retention
+sweep clears all reminders for guilds the worker no longer owns.
+
 The worker takes the normal guild lease before claiming. A retry after an
 interruption uses the same UUID for Discord action checkpoints. Delivery is
 at least once until the third attempt. A crash after an external side effect
