@@ -1128,6 +1128,50 @@ async def test_identifier_boundaries_in_public_files_and_memory(
     assert hidden.status_code == (404 if opted_out else 200)
 
 
+@pytest.mark.parametrize("opted_out", [False, True])
+@pytest.mark.parametrize("stored_i", ["i", "İ", "i\u0307", "ı"])
+async def test_public_names_with_dotted_i(site_client, db_session, opted_out, stored_i):
+    client, _ = site_client
+    variants = ["i", "İ", "i\u0307", "I\u0307", "ı"]
+    lines = [f"Merhaba {letter}smail, Straße — Al{letter}!" for letter in variants]
+    content = "\n".join(["First.", *lines, "Last."])
+    await seed_memory(
+        db_session,
+        content=content,
+        facts=f"<{OTHER}:{stored_i}smail> <{OTHER}:Al{stored_i}>",
+    )
+    paths = [
+        path
+        for letter in variants
+        for path in (f"notes/{letter}smail.md", f"Straße/Al{letter}_notes.md")
+    ]
+    db_session.add(agent_file(1, "overview.md", content))
+    db_session.add_all(agent_file(n, path) for n, path in enumerate(paths, 2))
+    if opted_out:
+        await opt_out(db_session, OTHER)
+    await db_session.commit()
+
+    masked = (
+        [] if opted_out else ["Merhaba a member, Straße — a member!"] * len(variants)
+    )
+    expected = "\n".join(["First.", *masked, "Last."])
+    assert (await client.get(PUBLIC_URL)).json()["memory"] == expected
+    assert (await client.get(FILE)).json()["content"] == expected
+    listing = (await client.get(FILES)).json()["files"]
+    labels = (
+        []
+        if opted_out
+        else ["notes/a member.md", "Straße/a member_notes.md"] * len(variants)
+    )
+    assert [item["path"] for item in listing] == ["overview.md", *labels]
+    for n in range(2, len(paths) + 2):
+        response = await client.get(f"{FILES}/{note_uuid(n)}")
+        if opted_out:
+            assert response.status_code == 404
+        else:
+            assert response.json()["path"] == labels[n - 2]
+
+
 async def test_checked_body_invalidated_on_next_open(
     site_client, db_session, monkeypatch
 ):

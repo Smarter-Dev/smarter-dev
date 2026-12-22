@@ -218,6 +218,30 @@ async def test_escaped_name_wins_over_shorter_literal_even_after_case_expansion(
     )
 
 
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        ("İsmail", "ismail"),
+        ("ısmail", "ismail"),
+        ("Ali\u0307", "ali"),
+        ("Straße", "strasse"),
+        ("oﬃce", "office"),
+        ("ŉora", "ʼnora"),
+        ("ǰana", "j\u030cana"),
+    ],
+)
+def test_expanding_casefolds_preserve_original_spans(written, stored):
+    for name, text in [(stored, written), (written, stored)]:
+        known = frozenset({name.casefold()})
+        # The ß expansion cancels the contraction of a decomposed dotted i.
+        for path in (False, True):
+            raw = f"ß/{text}_notes.md"
+            assert list(chat_agent_public._name_matches(raw, known, path)) == [
+                (2, 2 + len(text), name.casefold())
+            ]
+        assert chat_agent_public.names_in(text, known) == sorted(known)
+
+
 async def test_a_name_inside_a_tag_is_masked_once(db_session):
     block = await _block(db_session, f"<{KAI}:kai> <:Big Kai> kai (id 7) said hi")
 

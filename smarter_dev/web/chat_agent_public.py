@@ -97,15 +97,31 @@ _WORD_END = re.compile(r"(?![^\W_])")
 _MARKDOWN_ESCAPE = re.compile(r"\\([" + re.escape(string.punctuation) + "])")
 
 
+def _fold_name(text: str) -> str:
+    """Preserve the old case-insensitive match for I, i, İ and ı.
+
+    Casefolding İ produces i plus a combining dot, also used in stored names.
+    """
+    return text.casefold().replace("i\u0307", "i").replace("ı", "i")
+
+
 @lru_cache(maxsize=4)
-def _bare_names(names: frozenset[str]) -> dict[str, list[int]]:
+def _bare_names(
+    names: frozenset[str],
+) -> tuple[dict[str, list[int]], dict[str, list[str]]]:
     """Candidate lengths at each initial, longest first. A lookup then costs
     one set probe per distinct length, regardless of the guild's size."""
     lengths: dict[str, set[int]] = {}
+    aliases: dict[str, list[str]] = {}
     for name in names:
         if name:
-            lengths.setdefault(name[0], set()).add(len(name))
-    return {char: sorted(sizes, reverse=True) for char, sizes in lengths.items()}
+            key = _fold_name(name)
+            lengths.setdefault(key[0], set()).add(len(key))
+            if key != name:
+                aliases.setdefault(key, []).append(name)
+    return {
+        char: sorted(sizes, reverse=True) for char, sizes in lengths.items()
+    }, aliases
 
 
 def _path_edges(text: str) -> set[int]:
@@ -129,8 +145,9 @@ def _matches(
     # Map folded boundaries back to the original so masking removes the
     # whole Markdown escape and preserves adjacent text even when ß folds to ss.
     offsets = None
-    folded = text.casefold()
-    if unescape or len(folded) != len(text):
+    folded = _fold_name(text)
+    # An expansion elsewhere can cancel the length change from i + dot.
+    if unescape or len(folded) != len(text) or "\u0307" in text:
         skip = (
             {m.start() for m in _MARKDOWN_ESCAPE.finditer(text)} if unescape else set()
         )
@@ -140,12 +157,16 @@ def _matches(
         for i, char in enumerate(text):
             if i in skip:
                 continue
-            chars.append(char.casefold())
+            if char == "\u0307" and i and text[i - 1].casefold().endswith("i"):
+                # Include the combining dot even when the name ends here.
+                offsets[size] = i + 1
+                continue
+            chars.append(_fold_name(char))
             size += len(chars[-1])
             offsets[size] = i + 1
         folded = "".join(chars)
     edges = _path_edges(text) if path else None
-    lengths = _bare_names(names)
+    lengths, aliases = _bare_names(names)
     for start, initial in enumerate(folded):
         sizes = lengths.get(initial)
         if not sizes:
@@ -160,13 +181,16 @@ def _matches(
             if end > len(folded):
                 continue
             name = folded[start:end]
-            if name not in names:
+            if name not in names and name not in aliases:
                 continue
             right = offsets.get(end) if offsets is not None else end
             if right is not None and (
                 right in edges if edges is not None else _WORD_END.match(text, right)
             ):
-                yield left, right, name
+                if name in names:
+                    yield left, right, name
+                for alias in aliases.get(name, ()):
+                    yield left, right, alias
 
 
 def _name_matches(
