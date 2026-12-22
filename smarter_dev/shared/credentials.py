@@ -61,6 +61,7 @@ REGISTRY: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "spaces_access_key": ("RY7CUN", ("SPACES_ACCESS_KEY",)),
     "spaces_secret_key": ("IJ2XAT", ("SPACES_SECRET_KEY",)),
     "discord_bot_token": ("FHI1OT", ("DISCORD_BOT_TOKEN",)),
+    "qubit_bot_token": ("VQ7K2D", ("QUBIT_BOT_TOKEN",)),
     "discord_client_secret": (
         "SYJN54",
         ("DISCORD_CLIENT_SECRET", "DISCORD_APPLICATION_SECRET"),

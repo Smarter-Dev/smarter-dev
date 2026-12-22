@@ -15,6 +15,7 @@ import hikari
 import lightbulb
 from aiohttp import web
 
+from smarter_dev.bot import chat_sender
 from smarter_dev.bot import leadership
 from smarter_dev.bot.agents.streak_agent import StreakCelebrationAgent
 from smarter_dev.bot.audit_logger import log_member_ban
@@ -25,9 +26,11 @@ from smarter_dev.bot.audit_logger import log_member_update
 from smarter_dev.bot.audit_logger import log_message_delete
 from smarter_dev.bot.audit_logger import log_message_edit
 from smarter_dev.bot.audit_logger import remember_message
+from smarter_dev.bot.chat_sender import chat_rest
 from smarter_dev.bot.content_filter import check_content_filters
 from smarter_dev.bot.forum_posts import resolve_forum_tag_names
 from smarter_dev.bot.moderation_coordinator.shadow import register_moderation_shadow
+from smarter_dev.bot.qubit_gateway import QubitGateway
 from smarter_dev.bot.services.api_client import APIClient
 from smarter_dev.bot.services.exceptions import ServiceError
 from smarter_dev.bot.services.guild_chat_memory_service import GuildChatMemoryService
@@ -991,7 +994,9 @@ async def post_agent_responses(
             formatted_response = response_content
 
             # Post the response to the thread
-            await bot.rest.create_message(thread_id, content=formatted_response)
+            await chat_rest(bot, thread_id, "forum_reply").create_message(
+                thread_id, content=formatted_response
+            )
 
             logger.info(f"Posted response to thread {thread_id}")
             response_posted = True
@@ -1192,6 +1197,7 @@ async def cleanup_bot_services(bot: lightbulb.BotApp) -> None:
             await bot.d["media_client"].aclose()
 
         await close_generator()
+        await chat_sender.close()
 
         # Usage reports still in flight go out before their client closes.
         try:
@@ -1429,6 +1435,19 @@ def create_coordination(
     )
     leadership.install(coordinator)
     return coordinator, leadership.EventGate(bot, coordinator)
+
+
+def create_qubit_gateway(
+    bot: lightbulb.BotApp, coordinator: leadership.Coordinator
+) -> QubitGateway | None:
+    """Qubit's own connection, when Qubit posts anywhere and has a token."""
+    chat_sender.report_missing_token()
+    if not chat_sender.switched_on():
+        return None
+    try:
+        return QubitGateway(bot, coordinator, chat_sender.qubit_token())
+    except chat_sender.QubitUnavailable:
+        return None
 
 
 async def drain_accepted_work(gate: leadership.EventGate, budget: float) -> None:
@@ -2053,6 +2072,7 @@ async def run_bot() -> None:
     # Run bot and keep alive
     health_runner = None
     coordination_task = None
+    qubit_gateway = create_qubit_gateway(bot, coordinator)
     try:
         # Start the bot and wait for it to be ready
         await bot.start()
@@ -2063,6 +2083,8 @@ async def run_bot() -> None:
         # Take the lease only once connected and set up, so whoever holds it
         # can act.
         coordination_task = asyncio.create_task(coordinator.run())
+        if qubit_gateway:
+            qubit_gateway.start()
 
         # Keep the bot running until interrupted
         logger.info("Bot is now running. Press Ctrl+C to stop.")
@@ -2087,6 +2109,9 @@ async def run_bot() -> None:
         raise
     finally:
         logger.info("Shutting down bot...")
+        # Off Qubit's connection before the standby may open it.
+        if qubit_gateway:
+            await qubit_gateway.close()
         # Hand over first, so the standby acts on every new event while this
         # process finishes what it had already accepted.
         await coordinator.stop_acting(gate.recent_handled())

@@ -37,6 +37,7 @@ load_dotenv()
 # pydantic-settings read into the field is dropped for the field default.
 CREDENTIAL_FIELDS = {
     "discord_bot_token": "discord_bot_token",
+    "qubit_bot_token": "qubit_bot_token",
     "api_secret_key": "api_secret_key",
     "bot_api_key": "bot_api_key",
     "media_api_key": "media_api_key",
@@ -106,6 +107,18 @@ class Settings(BaseSettings):
             "When chat moved to Qubit, ISO 8601 with a timezone. The existing "
             "bot is addressed only by what predates it"
         ),
+    )
+    qubit_test_channel_ids: str = Field(
+        default="",
+        pattern=r"^\s*([1-9][0-9]{16,19}(\s*,\s*[1-9][0-9]{16,19})*)?\s*$",
+        description=(
+            "Comma-separated channels where chat posts as Qubit before the "
+            "cutoff; a thread is listed by its own ID"
+        ),
+    )
+    qubit_bot_token: str = Field(
+        default="",
+        description="Qubit's Discord bot token; used only to send and for its buttons",
     )
 
     # Discord Voice Messages
@@ -400,7 +413,13 @@ class Settings(BaseSettings):
     def cutoff_needs_qubit(self) -> Settings:
         if self.qubit_switched_at is not None and not self.qubit_user_id:
             raise ValueError("QUBIT_SWITCHED_AT needs QUBIT_USER_ID")
+        if self.qubit_test_channels and not self.qubit_user_id:
+            raise ValueError("QUBIT_TEST_CHANNEL_IDS needs QUBIT_USER_ID")
         return self
+
+    @property
+    def qubit_test_channels(self) -> frozenset[str]:
+        return frozenset(self.qubit_test_channel_ids.replace(",", " ").split())
 
     @field_validator("environment")
     @classmethod

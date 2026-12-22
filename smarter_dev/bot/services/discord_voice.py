@@ -18,6 +18,8 @@ import aiohttp
 from google import genai
 from google.genai import types
 
+from smarter_dev.bot.chat_sender import chat_token
+from smarter_dev.bot.chat_sender import failures_logged
 from smarter_dev.bot.services.base import APIClientProtocol
 from smarter_dev.bot.services.base import BaseService
 from smarter_dev.bot.services.base import CacheManagerProtocol
@@ -391,6 +393,8 @@ class VoiceService(BaseService):
         token = getattr(bot, "_token", None) or getattr(bot, "token", None)
         if not token:
             token = self._settings.discord_bot_token
+        # Before the paid speech call: without a token there is nothing to send.
+        token = chat_token(token, channel_id, "voice")
 
         try:
             tts_result = await asyncio.to_thread(
@@ -421,14 +425,15 @@ class VoiceService(BaseService):
             bitrate=self._settings.voice_opus_bitrate,
         )
 
-        await send_voice_message(
-            token=str(token),
-            channel_id=channel_id,
-            ogg_bytes=ogg_bytes,
-            duration=pcm_duration_secs(pcm, sample_rate, channels, sample_width),
-            waveform=waveform_from_pcm(pcm, sample_width),
-            reply_to_message_id=reply_to_message_id,
-        )
+        with failures_logged(channel_id, "voice"):
+            await send_voice_message(
+                token=str(token),
+                channel_id=channel_id,
+                ogg_bytes=ogg_bytes,
+                duration=pcm_duration_secs(pcm, sample_rate, channels, sample_width),
+                waveform=waveform_from_pcm(pcm, sample_width),
+                reply_to_message_id=reply_to_message_id,
+            )
         return usage
 
     async def health_check(self) -> ServiceHealth:
