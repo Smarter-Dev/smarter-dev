@@ -15,10 +15,12 @@ import yaml
 from sqlalchemy import select
 
 from smarter_dev.shared.member_tags import retag
+from smarter_dev.web.chat_bot_purge import add_blocked_user
 from smarter_dev.web.chat_memory_retag import RETAG_MODEL_NAME
 from smarter_dev.web.chat_memory_retag import apply_guild
 from smarter_dev.web.chat_memory_retag import plan_guild
 from smarter_dev.web.chat_memory_retag import retag_text
+from smarter_dev.web.chat_memory_retag import tag_name_in_blocks
 from smarter_dev.web.crud import create_memory_note
 from smarter_dev.web.crud import get_guild_memory_blob
 from smarter_dev.web.crud import list_memory_revisions
@@ -26,6 +28,7 @@ from smarter_dev.web.crud import upsert_guild_memory_blob
 from smarter_dev.web.models import MAX_BEHAVIOR_CHARS
 from smarter_dev.web.models import ChatAgentEngagement
 from smarter_dev.web.models import ChatAgentMemoryNote
+from smarter_dev.web.models import ProactiveFile
 
 REPO = Path(__file__).resolve().parents[2]
 KAI = "111111111111111111"
@@ -269,3 +272,206 @@ def test_the_job_runs_the_script_from_the_web_image():
 async def test_the_script_takes_one_mode():
     with pytest.raises(SystemExit):
         await _script().main(["--dry-run", "--apply"])
+
+
+async def test_files_only_retag_and_admin_tag_are_atomic(db_session):
+    from smarter_dev.web.chat_memory_retag import guild_ids
+
+    row = ProactiveFile(
+        guild_id=_GUILD, path=f"kai (id {KAI})/info", content=f"nia (id {NIA}) and kai"
+    )
+    db_session.add(row)
+    await db_session.commit()
+    key = row.id
+    assert _GUILD in await guild_ids(db_session)
+    plan = await apply_guild(db_session, _GUILD)
+    assert plan.converted["files"] == 2
+    await db_session.refresh(row)
+    assert row.path == f"<{KAI}:kai>/info" and row.content == f"<{NIA}:nia> and kai"
+    db_session.add(ProactiveFile(guild_id=_GUILD, path="kai/info", content="unique"))
+    await db_session.commit()
+    result = await tag_name_in_blocks(db_session, _GUILD, "kai", KAI)
+    assert result.file_refused
+    row = await db_session.get(ProactiveFile, key)
+    assert row.content.endswith("and kai") and row.revision == 2
+
+
+@pytest.mark.parametrize("column", ["path", "content"])
+async def test_retag_overflow_leaves_whole_guild_unchanged(db_session, column):
+    note_id = await _seed(db_session)
+    mention = f"<@{MAL}>"
+    path = "x" * (199 - len(mention)) + "/" + mention if column == "path" else "short"
+    content = "x" * (20000 - len(mention)) + mention if column == "content" else "short"
+    row = ProactiveFile(guild_id=_GUILD, path=path, content=content)
+    db_session.add(row)
+    await db_session.commit()
+    plan = await apply_guild(db_session, _GUILD)
+    assert plan.refused and plan.file_refused
+    await db_session.refresh(row)
+    assert (row.path, row.content, row.revision) == (path, content, 1)
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert memory.revision == 1 and f"kai (id {KAI})" in memory.content
+    assert (await db_session.get(ChatAgentMemoryNote, note_id)).content.startswith(
+        "nia (id"
+    )
+
+
+@pytest.mark.parametrize("admin", [True, False])
+async def test_retag_preserves_preexisting_opt_out_line(db_session, admin):
+    original = "Rio runs CI" if admin else f"Rio (id {KAI}) runs CI"
+    await _seed(db_session, behavior=original)
+    protected = f"<{NIA}:nia> maintains the runner  \r\n"
+    row = ProactiveFile(guild_id=_GUILD, path="ops", content=protected + original)
+    db_session.add(row)
+    await db_session.commit()
+    await add_blocked_user(db_session, NIA)
+    await db_session.commit()
+
+    if admin:
+        result = await tag_name_in_blocks(db_session, _GUILD, "Rio", KAI)
+    else:
+        result = await apply_guild(db_session, _GUILD)
+    assert not result.file_refused
+    await db_session.refresh(row)
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert memory.behavior == f"<{KAI}:Rio> runs CI"
+    assert row.content == protected + memory.behavior
+    assert row.revision == 2
+
+
+ZED = f"<{NIA}:zed>"
+RIO = f"<{KAI}:Rio>"
+
+
+@pytest.mark.parametrize(
+    "admin,field,original,expected",
+    [
+        (True, "content", f"{ZED} and Rio run CI", f"{ZED} and {RIO} run CI"),
+        (True, "content", f"{ZED}\n<:zed> met Rio", f"{ZED}\n<:zed> met {RIO}"),
+        (True, "path", f"{ZED}/Rio", f"{ZED}/{RIO}"),
+        (False, "content", f"zed (id {NIA}) runs CI", f"{ZED} runs CI"),
+        (False, "content", f"{ZED} met Rio (id {KAI})", f"{ZED} met {RIO}"),
+        (False, "path", f"zed (id {NIA})/x", f"{ZED}/x"),
+    ],
+)
+async def test_retag_shared_protected_reference(
+    db_session, admin, field, original, expected
+):
+    await _seed(
+        db_session, behavior="Rio runs CI" if admin else f"Rio (id {KAI}) runs CI"
+    )
+    row = ProactiveFile(guild_id=_GUILD, path="ops", content="keep")
+    setattr(row, field, original)
+    db_session.add(row)
+    await add_blocked_user(db_session, NIA)
+    await db_session.commit()
+
+    if admin:
+        result = await tag_name_in_blocks(db_session, _GUILD, "Rio", KAI)
+    else:
+        result = await apply_guild(db_session, _GUILD)
+    assert not result.file_refused
+    await db_session.refresh(row)
+    assert getattr(row, field) == expected
+    assert row.revision == 2
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert memory.behavior == f"{RIO} runs CI" and memory.revision == 2
+
+
+@pytest.mark.parametrize(
+    "path,text,user_id",
+    [
+        ("ops", f"{ZED} maintains the runner\nRio runs CI", KAI),
+        ("ops", f"{ZED} and Rio run CI", KAI),
+        ("ops", f"{ZED}\n<:zed> met Rio", KAI),
+        ("ops", f"{ZED} met Rio", None),
+        ("Rio/ops", "keep", KAI),
+        (f"{ZED}/Rio", "keep", KAI),
+    ],
+)
+async def test_retag_rejects_new_opt_out_hit_and_rolls_back(
+    db_session, path, text, user_id
+):
+    await _seed(db_session, behavior="Rio runs CI")
+    row = ProactiveFile(guild_id=_GUILD, path=path, content=text)
+    # Resolves the id-less Rio tag in the name-only case.
+    other = ProactiveFile(guild_id=_GUILD, path="other", content=RIO)
+    db_session.add_all([row, other])
+    await add_blocked_user(db_session, NIA)
+    await add_blocked_user(db_session, KAI)
+    await db_session.commit()
+
+    result = await tag_name_in_blocks(db_session, _GUILD, "Rio", user_id)
+    assert result.file_refused
+    await db_session.refresh(row)
+    await db_session.refresh(other)
+    assert (row.path, row.content, row.revision) == (path, text, 1)
+    assert other.content == RIO and other.revision == 1
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert memory.behavior == "Rio runs CI" and memory.revision == 1
+
+
+@pytest.mark.parametrize("field", ["content", "path"])
+async def test_retag_cannot_make_protected_text_visible(db_session, monkeypatch, field):
+    from smarter_dev.web import chat_memory_retag
+
+    await _seed(db_session)
+    row = ProactiveFile(guild_id=_GUILD, path="ops", content="keep")
+    setattr(row, field, f"{ZED} private")
+    db_session.add(row)
+    await add_blocked_user(db_session, NIA)
+    await db_session.commit()
+
+    # Simulate a faulty conversion dropping the sole protected reference.
+    convert = chat_memory_retag.retag_text
+
+    def drop_tag(text, names):
+        return ("private", 1) if text == f"{ZED} private" else convert(text, names)
+
+    monkeypatch.setattr(chat_memory_retag, "retag_text", drop_tag)
+    assert (await apply_guild(db_session, _GUILD)).file_refused
+    await db_session.refresh(row)
+    assert getattr(row, field) == f"{ZED} private" and row.revision == 1
+    assert (await get_guild_memory_blob(db_session, _GUILD)).revision == 1
+
+
+async def test_retag_refuses_line_count_change(db_session):
+    await _seed(db_session)
+    # The legacy reference pattern accepts whitespace, including a newline.
+    original = f"Rio (id\n{KAI}) runs CI"
+    row = ProactiveFile(guild_id=_GUILD, path="ops", content=original)
+    db_session.add(row)
+    await db_session.commit()
+    assert (await apply_guild(db_session, _GUILD)).file_refused
+    await db_session.refresh(row)
+    assert row.content == original and row.revision == 1
+    assert (await get_guild_memory_blob(db_session, _GUILD)).revision == 1
+
+
+@pytest.mark.parametrize("apply", [True, False])
+async def test_retag_script_logs_only_guild_and_exception_type(
+    db_session, monkeypatch, caplog, apply
+):
+    from sqlalchemy.exc import StatementError
+
+    await _seed(db_session)
+    script = _script()
+
+    @asynccontextmanager
+    async def factory():
+        yield db_session
+
+    async def fail(*args):
+        raise StatementError(
+            "private text", "private query", {"path": "private path"}, None
+        )
+
+    monkeypatch.setattr(script, "get_db_session_context", factory)
+    monkeypatch.setattr(script, "apply_guild" if apply else "plan_guild", fail)
+    with caplog.at_level(logging.ERROR, logger=script.logger.name):
+        assert await script.main(["--apply"] if apply else []) == 1
+    records = [r for r in caplog.records if r.name == script.logger.name]
+    assert [r.getMessage() for r in records] == [
+        f"guild {_GUILD}: retag failed (StatementError)"
+    ]
+    assert records[0].exc_info is None and "private" not in caplog.text

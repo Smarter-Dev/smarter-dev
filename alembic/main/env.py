@@ -97,6 +97,7 @@ MAIN_TABLES: frozenset[str] = frozenset({
     "proactive_recipe_settings",
     "proactive_recipes",
     "proactive_scheduled_wakes",
+    "proactive_files",
     "quest_inputs",
     "quest_progress",
     "quest_submissions",

@@ -3,7 +3,7 @@
 Before #104 the agent named people as ``username (id N)``; now it writes
 ``<N:username>`` so the public page can mask them. This converts what is
 already stored, for every guild: the memory, behavior, personality and facts blocks
-and every pending note. A ``<@N>`` mention becomes a tag too when its name is
+plus every pending note, file path and file body. A ``<@N>`` mention becomes a tag too when its name is
 known, from an old-form or tagged reference to the same id in the same text or
 from the username that id started a conversation under in the guild; one
 whose name is not known is left as it is. Tags already there, id-less ones
@@ -20,12 +20,14 @@ it was. Only counts are reported, never the text.
 
 The admin chat-memory page tags one name by hand the same way
 (:func:`tag_name_in_blocks`, #105): a bare name the agent wrote that the page
-hides a block for becomes a tag in the three blocks, with a revision recorded.
+hides a block for becomes a tag in the blocks and files. Each changed file
+advances its own revision. A path conflict or overflow refuses the whole guild.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
 
@@ -49,6 +51,14 @@ from smarter_dev.web.models import MAX_PERSONALITY_CHARS
 from smarter_dev.web.models import ChatAgentEngagement
 from smarter_dev.web.models import ChatAgentGuildMemory
 from smarter_dev.web.models import ChatAgentMemoryNote
+from smarter_dev.web.models import ProactiveFile
+from smarter_dev.web.privacy_gate import OptOutGate
+from smarter_dev.web.proactive_files import InvalidFile
+from smarter_dev.web.proactive_files import file_gate
+from smarter_dev.web.proactive_files import guild_files
+from smarter_dev.web.proactive_files import normalize_path
+from smarter_dev.web.proactive_files import validate_content
+from smarter_dev.web.proactive_files import validate_paths
 
 RETAG_MODEL_NAME = "retag (#104)"
 # Each memory column and its cap; notes share one cap.
@@ -85,6 +95,8 @@ class GuildRetag:
     over_cap: list[str] = field(default_factory=list)
     blocks: dict[str, str] = field(default_factory=dict)
     notes: dict[object, str] = field(default_factory=dict)
+    files: dict[object, tuple[str, str]] = field(default_factory=dict, repr=False)
+    file_refused: bool = False
 
     @property
     def total(self) -> int:
@@ -92,7 +104,7 @@ class GuildRetag:
 
     @property
     def refused(self) -> bool:
-        return bool(self.over_cap)
+        return bool(self.over_cap) or self.file_refused
 
 
 async def _engagement_names(session: AsyncSession, guild_id: str) -> dict[str, str]:
@@ -106,6 +118,93 @@ async def _engagement_names(session: AsyncSession, guild_id: str) -> dict[str, s
     )
     # The latest username an id went by wins.
     return {user_id: name for user_id, name in result if user_id and name}
+
+
+def _retag_preserves_privacy(
+    before: str, after: str, gate: OptOutGate, names: frozenset[str]
+) -> bool:
+    """Compare one path or corresponding file lines, allowing tag syntax to change."""
+
+    def members(text: str) -> set[str]:
+        # A whole digit run covers bare IDs, mentions, old references and tags.
+        # Keep id-less names separate from IDs, including numeric usernames.
+        hits = {uid for uid in re.findall(r"[0-9]+", text) if gate.is_opted_out(uid)}
+        for ref in referenced_members(text):
+            if (
+                ref.user_id is None
+                and ref.username
+                and ref.username.casefold() in names
+            ):
+                hits.add("name:" + ref.username.casefold())
+        return hits
+
+    original = before.splitlines(keepends=True)
+    rewritten = after.splitlines(keepends=True)
+    if len(original) != len(rewritten):
+        return False
+    for old, new in zip(original, rewritten, strict=True):
+        if old == new:
+            continue
+        # Neither reveal a protected line nor add a person to an already
+        # protected one. References elsewhere in the file cannot authorize it.
+        if gate.carries_blocked_member(old, names) != gate.carries_blocked_member(
+            new, names
+        ):
+            return False
+        if not members(new) <= members(old):
+            return False
+    return True
+
+
+async def _retag_files(
+    session: AsyncSession,
+    guild_id: str,
+    memory: ChatAgentGuildMemory | None,
+    rows: list[ProactiveFile],
+    rewrite: Callable[[str], tuple[str, int]],
+    changes: dict[object, tuple[str, str]],
+    counts: dict[str, int],
+) -> bool:
+    """Plan both fields together. A collision or new opt-out hit refuses the guild."""
+    if not rows:
+        return True
+    gate, names = await file_gate(session, guild_id, memory, rows)
+    paths = []
+    originals = {row.path for row in rows}
+    counts["files"] = 0
+    try:
+        for row in rows:
+            path, path_count = rewrite(row.path)
+            content, content_count = rewrite(row.content)
+            path = normalize_path(path)
+            validate_content(content)
+            paths.append(path)
+            if path_count or content_count:
+                if path != row.path and (
+                    path in originals
+                    or path.count("/") != row.path.count("/")
+                    or not _retag_preserves_privacy(row.path, path, gate, names)
+                ):
+                    return False
+                if content != row.content and not _retag_preserves_privacy(
+                    row.content, content, gate, names
+                ):
+                    return False
+                counts["files"] += path_count + content_count
+                changes[row.id] = (path, content)
+        validate_paths(paths)
+    except InvalidFile:
+        return False
+    return True
+
+
+def _apply_files(
+    rows: list[ProactiveFile], changes: dict[object, tuple[str, str]]
+) -> None:
+    for row in rows:
+        if row.id in changes:
+            row.path, row.content = changes[row.id]
+            row.revision += 1
 
 
 async def plan_guild(session: AsyncSession, guild_id: str) -> GuildRetag:
@@ -147,6 +246,11 @@ async def plan_guild(session: AsyncSession, guild_id: str) -> GuildRetag:
         if len(new) > MAX_MEMORY_NOTE_CHARS and NOTES not in plan.over_cap:
             plan.over_cap.append(NOTES)
 
+    files = await guild_files(session, guild_id)
+    plan.file_refused = not await _retag_files(
+        session, guild_id, memory, files, lambda text: retag_text(text, engagement_names),
+        plan.files, plan.converted,
+    )
     known = member_names(
         *rewritten.values(),
         *(plan.notes.get(note.id, note.content) for note in notes),
@@ -158,6 +262,11 @@ async def plan_guild(session: AsyncSession, guild_id: str) -> GuildRetag:
         len(names_outside_tags(plan.notes.get(note.id, note.content), known))
         for note in notes
     )
+    if files:
+        plan.untagged["files"] = sum(
+            len(names_outside_tags(text, known))
+            for row in files for text in plan.files.get(row.id, (row.path, row.content))
+        )
     return plan
 
 
@@ -205,17 +314,20 @@ async def apply_guild(session: AsyncSession, guild_id: str) -> GuildRetag:
             )
         ).all():
             note.content = plan.notes[note.id]
+    if plan.files:
+        _apply_files(await guild_files(session, guild_id), plan.files)
     await session.commit()
     return plan
 
 
 async def guild_ids(session: AsyncSession) -> list[str]:
-    """Every guild with a memory row or a pending note."""
+    """Every guild with a memory row, a file or a pending note."""
     with_memory = (await session.scalars(select(ChatAgentGuildMemory.guild_id))).all()
     with_notes = (
         await session.scalars(select(ChatAgentMemoryNote.guild_id).distinct())
     ).all()
-    return sorted({*with_memory, *with_notes})
+    with_files = (await session.scalars(select(ProactiveFile.guild_id).distinct())).all()
+    return sorted({*with_memory, *with_notes, *with_files})
 
 
 # -- tagging one name by hand (#105) -------------------------------------------
@@ -251,6 +363,7 @@ class NameTagging:
     # Columns that would go over their cap; any refuses the whole change.
     over_cap: list[str] = field(default_factory=list)
     found: bool = True
+    file_refused: bool = False
 
     @property
     def total(self) -> int:
@@ -261,11 +374,11 @@ async def tag_name_in_blocks(
     session: AsyncSession, guild_id: str, username: str, user_id: str | None
 ) -> NameTagging:
     """Tag every whole-word ``username`` in the guild's memory, behavior,
-    personality and facts, and commit, recording a memory revision as the retag does.
+    personality, facts and files. Record a memory revision for changed blocks.
 
     Under the guild's memory lock, so a dream or purge cannot write between
     the read and the write. Notes are left alone. A change that would put any
-    block over its cap is refused whole, and nothing is written when there is
+    block or file over its cap is refused whole, and nothing is written when there is
     nothing to tag.
     """
     result = NameTagging()
@@ -277,20 +390,30 @@ async def tag_name_in_blocks(
             )
         )
     ).scalar_one_or_none()
-    if memory is None:
+    files = await guild_files(session, guild_id)
+    if memory is None and not files:
         result.found = False
         await session.rollback()
         return result
+    file_changes = {}
+    result.file_refused = not await _retag_files(
+        session, guild_id, memory, files, lambda text: tag_name(text, username, user_id),
+        file_changes, result.tagged,
+    )
     rewritten: dict[str, str] = {}
     for column, limit in BLOCK_LIMITS.items():
-        new, count = tag_name(getattr(memory, column) or "", username, user_id)
+        new, count = tag_name(getattr(memory, column, "") or "", username, user_id)
         result.tagged[column] = count
         if count:
             rewritten[column] = new
             if len(new) > limit:
                 result.over_cap.append(column)
-    if result.over_cap or not rewritten:
+    if result.file_refused or result.over_cap or not (rewritten or file_changes):
         await session.rollback()
+        return result
+    _apply_files(files, file_changes)
+    if not rewritten:
+        await session.commit()
         return result
     for column, text in rewritten.items():
         setattr(memory, column, text)

@@ -40,6 +40,7 @@ from smarter_dev.web.models import (
     ChatAgentEngagement,
     ChatAgentError,
     ChatAgentGuildMemory,
+    ProactiveFile,
     ChatAgentMemoryNote,
     ChatAgentMemoryRevision,
     ChatAgentTurn,
@@ -892,6 +893,7 @@ class TestChatAgentMemoryIsExempt:
     def test_exempt_tables_carry_no_purge_marker(self):
         for model in (
             ChatAgentGuildMemory,
+            ProactiveFile,
             ChatAgentMemoryNote,
             ChatAgentMemoryRevision,
         ):
@@ -899,6 +901,9 @@ class TestChatAgentMemoryIsExempt:
 
     async def test_sweep_leaves_stale_memory_untouched(self, db_session, monkeypatch):
         self._ownership(monkeypatch, external="111")
+        db_session.add(ProactiveFile(
+            guild_id="999", path="old", content="keep", created_at=STALE, updated_at=STALE
+        ))
         db_session.add(
             ChatAgentGuildMemory(
                 guild_id="111",
@@ -942,6 +947,8 @@ class TestChatAgentMemoryIsExempt:
         revision = (
             await db_session.execute(select(ChatAgentMemoryRevision))
         ).scalar_one()
+        reference = (await db_session.scalars(select(ProactiveFile))).one()
+        assert (reference.path, reference.content) == ("old", "keep")
         assert blob.content.startswith("## Who's here")
         assert note.content.startswith("alice (id 1)")
         assert revision.content.startswith("## Who's here")
