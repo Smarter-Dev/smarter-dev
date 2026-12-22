@@ -45,13 +45,7 @@ export function createFace(){
       if(f.brow){const [lift,slope]=f.brow;add(stroke([[cx-.19,cy+lift+slope*side],[cx,cy+lift+.02],[cx+.19,cy+lift-slope*side]],.045,materials.ink));}
     }
     const m=f.mouth,my=m.y??-.34;
-    if(m.type==='curve')add(stroke(arc(m.x??0,my,m.width,m.bend),m.weight??.045,materials.white));
-    if(m.type==='open'){
-      const w=m.width,h=m.height,shape=s=>[...Array.from({length:17},(_,i)=>[(i/8-1)*w*s,my+.02*(s-1)]),...Array.from({length:23},(_,i)=>{const a=-(i+1)/24*Math.PI;return [w*s*Math.cos(a),my+h*s*Math.sin(a)];})];
-      add(blob(0,my-h*.35,shape(1).map(([x,y])=>[x*1.0,y]),materials.ink));
-      const o=shape(1);add(stroke([...o,o[0]],.032,materials.glint));
-      add(disc(0,my-h*.68,w*.5,h*.24,materials.tongue));
-    }
+    add(stroke(arc(m.x??0,my,m.width,m.bend),m.weight??.045,materials.white));
     if(f.tongue){const [x,y,w,h]=f.tongue;add(blob(x,y-h/2,Array.from({length:32},(_,i)=>{const a=i/16*Math.PI;return [x+w*Math.cos(a),y-h/2+h/2*Math.sign(Math.sin(a))*Math.abs(Math.sin(a))**.75];}),materials.tongue));}
     for(const [x,y,s] of f.tears??[]){const drop=k=>Array.from({length:40},(_,i)=>{const a=i/20*Math.PI;return [x+k*s*.62*Math.cos(a)*(1-.55*Math.max(0,Math.sin(a))),y+k*s*(Math.sin(a)>0?1.5:.75)*Math.sin(a)];});add(blob(x,y,drop(1.28),materials.tearEdge));add(blob(x,y,drop(1),materials.tear));}
   }};

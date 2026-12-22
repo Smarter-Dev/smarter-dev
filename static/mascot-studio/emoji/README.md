@@ -23,4 +23,4 @@ Needs Chromium (`CHROMIUM=/path` if it is not `/usr/bin/chromium`) and `uv`. `SO
 
 At 22 px the plain loops do not read, so the emoji use a larger orb and face, smaller plates, wider seams, and lighter graphite that stays visible on the dark theme. There is no halo, floor glow or bloom, because GIF pixels are either opaque or clear.
 
-The loops are 1.2–2.4 seconds and have their own motion. Wave is new: the side plate becomes a hand. Playful adds a tongue and holds the wink longer, and Sad adds a tear. Fly is also new: Qubit trails a Turing-machine tape that crumbles into dust, shoots off to a vanishing point, and pops back in. The GLB and studio are unchanged.
+The loops are 1.2–2.4 seconds and have their own motion. Wave is new: the side plate becomes a hand. Every mouth is a closed line: a smile on all but Working and Sad. Playful adds a tongue and holds the wink longer, and Sad adds a tear. Fly is also new: Qubit trails a Turing-machine tape that crumbles into dust, shoots off to a vanishing point, and pops back in. The GLB and studio are unchanged.
