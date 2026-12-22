@@ -52,10 +52,10 @@ from smarter_dev.web.models import ChatAgentEngagement
 from smarter_dev.web.models import ChatAgentGuildMemory
 from smarter_dev.web.models import ChatAgentMemoryNote
 from smarter_dev.web.models import ProactiveFile
+from smarter_dev.web.privacy_gate import OptOutGate
 from smarter_dev.web.proactive_files import InvalidFile
 from smarter_dev.web.proactive_files import file_gate
 from smarter_dev.web.proactive_files import guild_files
-from smarter_dev.web.proactive_files import hidden_lines
 from smarter_dev.web.proactive_files import normalize_path
 from smarter_dev.web.proactive_files import validate_content
 from smarter_dev.web.proactive_files import validate_paths
@@ -120,6 +120,42 @@ async def _engagement_names(session: AsyncSession, guild_id: str) -> dict[str, s
     return {user_id: name for user_id, name in result if user_id and name}
 
 
+def _retag_preserves_privacy(
+    before: str, after: str, gate: OptOutGate, names: frozenset[str]
+) -> bool:
+    """Compare one path or corresponding file lines, allowing tag syntax to change."""
+
+    def members(text: str) -> set[str]:
+        # A whole digit run covers bare IDs, mentions, old references and tags.
+        # Keep id-less names separate from IDs, including numeric usernames.
+        hits = {uid for uid in re.findall(r"[0-9]+", text) if gate.is_opted_out(uid)}
+        for ref in referenced_members(text):
+            if (
+                ref.user_id is None
+                and ref.username
+                and ref.username.casefold() in names
+            ):
+                hits.add("name:" + ref.username.casefold())
+        return hits
+
+    original = before.splitlines(keepends=True)
+    rewritten = after.splitlines(keepends=True)
+    if len(original) != len(rewritten):
+        return False
+    for old, new in zip(original, rewritten, strict=True):
+        if old == new:
+            continue
+        # Neither reveal a protected line nor add a person to an already
+        # protected one. References elsewhere in the file cannot authorize it.
+        if gate.carries_blocked_member(old, names) != gate.carries_blocked_member(
+            new, names
+        ):
+            return False
+        if not members(new) <= members(old):
+            return False
+    return True
+
+
 async def _retag_files(
     session: AsyncSession,
     guild_id: str,
@@ -147,12 +183,12 @@ async def _retag_files(
                 if path != row.path and (
                     path in originals
                     or path.count("/") != row.path.count("/")
-                    or gate.carries_blocked_member(path, names)
+                    or not _retag_preserves_privacy(row.path, path, gate, names)
                 ):
                     return False
-                if content != row.content and hidden_lines(
-                    row.content, gate, names
-                ) != hidden_lines(content, gate, names):
+                if content != row.content and not _retag_preserves_privacy(
+                    row.content, content, gate, names
+                ):
                     return False
                 counts["files"] += path_count + content_count
                 changes[row.id] = (path, content)
