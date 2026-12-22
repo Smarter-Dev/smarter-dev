@@ -1612,11 +1612,15 @@ async def test_an_unreadable_enforcing_value_means_not_enforcing(redis):
 async def test_purge_discovers_wake_only_guild_and_clears_in_flight_writes(
     db_session, session_factory, redis
 ):
+    from uuid import uuid4
+
     from smarter_dev.web.models import ProactiveScheduledWake
 
     def reminder():
         return ProactiveScheduledWake(
-            guild_id=_GUILD, channel_id=_GUILD, due_at=_NOW, note="Follow up on the build"
+            guild_id=_GUILD, channel_id=_GUILD, due_at=_NOW, note="Follow up on the build",
+            run_id=uuid4(), repeat_until=_NOW + timedelta(days=90),
+            repeat_every_seconds=3600, runs_left=2,
         )
 
     db_session.add(reminder())

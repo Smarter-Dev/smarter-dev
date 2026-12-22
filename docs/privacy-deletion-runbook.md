@@ -402,7 +402,10 @@ still being deleted, wait and run the check again; do not start a purge.
    and the raw messages dropped. Watch instructions are reviewed the same
    way. The memory pass and the history acknowledgements also delete every
    pending or claimed reminder in the guild from `proactive_scheduled_wakes`,
-   including reminders whose notes do not mention the person. A final pass
+   including every recurring series, even if the note does not mention the
+   person. Each series has one row. Deletion removes all future runs, and
+   a late completion cannot restore them. Do not wait for the normal 90-day
+   series deadline or its seven-day catch-up period. A final pass
    that edits or drops memory notes clears reminders again. Dead letters
    keep only operational metadata for 48 hours, without notes or Discord IDs.
    The runtimes discard the guild's queued wake, pending, batch and
