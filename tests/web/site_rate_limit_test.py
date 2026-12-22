@@ -46,6 +46,8 @@ SITE_ROUTES = {
     ): "site-memory",
     ("GET", "/api/site/guilds/{guild_id:str}/memory/public"): "site-memory",
     ("GET", "/api/site/memory/public"): "site-memory",
+    ("GET", "/api/site/memory/public/files"): "site-memory",
+    ("GET", "/api/site/memory/public/files/{file_id:str}"): "site-memory",
     ("PUT", "/api/site/identities/{user_id:str}"): "site-identity",
     ("POST", "/api/site/privacy/delete-account/{user_id:str}"): "site-privacy",
     ("GET", "/api/site/privacy/opt-out/{discord_user_id:str}"): "site-privacy",

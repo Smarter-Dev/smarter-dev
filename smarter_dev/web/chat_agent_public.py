@@ -39,6 +39,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
+from functools import lru_cache
 from uuid import UUID
 
 from skrift.db.models.oauth_account import OAuthAccount
@@ -98,11 +99,13 @@ def names_in(text: str, names: frozenset[str]) -> list[str]:
     return sorted(name for name in names if re.search(_whole_word(name), folded))
 
 
-def _names_someone(text: str, names: frozenset[str]) -> bool:
-    folded = text.casefold()
-    return any(re.search(_whole_word(name), folded) for name in names)
+def names_someone(text: str, names: frozenset[str]) -> bool:
+    pattern = _bare_names(names)
+    return pattern is not None and pattern.search(text.casefold()) is not None
 
 
+# Reuse the same whole-word matcher for masking and checking up to 200 paths.
+@lru_cache(maxsize=2)
 def _bare_names(names: frozenset[str]) -> re.Pattern[str] | None:
     """Any of ``names`` as a whole word, longest first, so a longer name that
     holds a shorter one is masked whole."""
@@ -150,7 +153,7 @@ def public_text_problem(text: str, names: frozenset[str]) -> str | None:
         return "it carries a mention"
     if _HTML_TAG.search(text):
         return "it carries raw HTML"
-    if _names_someone(text, names):
+    if names_someone(text, names):
         return "it names a member"
     return None
 
@@ -199,7 +202,7 @@ async def known_member_names(
 # Moderation sources whose moderator is a person, not the bot's own account.
 _HUMAN_MODERATION_SOURCES = ("manual", "audit_log")
 # What the masked text itself says for a person: never a name to look for in it.
-_PLACEHOLDER_WORDS = frozenset(
+PLACEHOLDER_WORDS = frozenset(
     {MEMBER_PLACEHOLDER, MEMBER_PLACEHOLDER.split()[-1], VIEWER_PLACEHOLDER}
 )
 
@@ -281,7 +284,7 @@ async def page_member_names(
             *await recorded_member_names(session, guild_id),
         ]
     )
-    return frozenset((known | wider) - _PLACEHOLDER_WORDS)
+    return frozenset((known | wider) - PLACEHOLDER_WORDS)
 
 
 async def public_guild_memory(session: AsyncSession) -> ChatAgentGuildMemory | None:
@@ -289,6 +292,7 @@ async def public_guild_memory(session: AsyncSession) -> ChatAgentGuildMemory | N
     result = await session.execute(
         select(ChatAgentGuildMemory)
         .where(ChatAgentGuildMemory.public_page_enabled.is_(True))
+        .execution_options(populate_existing=True)
         .order_by(ChatAgentGuildMemory.guild_id)
         .limit(1)
     )

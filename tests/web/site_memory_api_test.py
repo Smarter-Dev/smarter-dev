@@ -1,5 +1,7 @@
 """Site service isolation, privacy and memory wire contract over real storage."""
 
+import asyncio
+import threading
 from contextlib import asynccontextmanager
 from datetime import UTC
 from datetime import datetime
@@ -22,6 +24,7 @@ from sqlalchemy import select
 
 from smarter_dev.web import chat_agent_page_controller
 from smarter_dev.web import chat_agent_public
+from smarter_dev.web import public_files
 from smarter_dev.web.api_native import auth
 from smarter_dev.web.api_native import rate_limiting
 from smarter_dev.web.api_native.site_memory import SiteMemoryController
@@ -32,6 +35,7 @@ from smarter_dev.web.models import MAX_NOTES_PER_GUILD_PER_DAY
 from smarter_dev.web.models import ChatAgentGuildMemory
 from smarter_dev.web.models import ChatAgentMemoryNote
 from smarter_dev.web.models import ChatBotPurgeRequest
+from smarter_dev.web.models import ProactiveFile
 
 GUILD = "123456789012345678"
 MEMBER = "111111111111111111"
@@ -45,8 +49,10 @@ AT = datetime(2026, 10, 1, tzinfo=UTC)
 @pytest.fixture(autouse=True)
 def fresh_public_cache():
     chat_agent_public._blocks_cache.clear()
+    public_files._cache.clear()
     yield
     chat_agent_public._blocks_cache.clear()
+    public_files._cache.clear()
 
 
 @pytest.fixture
@@ -141,7 +147,13 @@ ROUTES = [
     ("GET", "/public"),
 ]
 
-ALL_ROUTES = [(method, URL + path) for method, path in ROUTES] + [("GET", PUBLIC_URL)]
+FILES = PUBLIC_URL + "/files"
+FILE = f"{FILES}/{note_uuid(1)}"
+ALL_ROUTES = [(method, URL + path) for method, path in ROUTES] + [
+    ("GET", PUBLIC_URL),
+    ("GET", FILES),
+    ("GET", FILE),
+]
 
 
 @pytest.mark.parametrize(("method", "path"), ALL_ROUTES)
@@ -478,6 +490,8 @@ async def test_real_skrift_site_key_authorization_on_every_route(
         await sync_roles_to_database(session)
         assert await assign_role_to_user(session, owner.id, "site-service")
         await seed_memory(session)
+        session.add(agent_file(1, "example.md"))
+        await session.commit()
         keys = {}
         variants = {
             "site": {},
@@ -843,3 +857,222 @@ async def test_public_has_flags_are_the_same_for_every_viewer(
         for url in (PUBLIC_URL, URL + "/public"):
             body = (await client.get(url, params={"viewer_discord_ids": viewer})).json()
             assert {field: body[field] for field in HAS_FIELDS.values()} == expected
+
+
+def agent_file(number, path, content="Notes", guild=GUILD):
+    return ProactiveFile(
+        id=note_uuid(number),
+        path=path,
+        content=content,
+        guild_id=guild,
+        updated_at=AT,
+        revision=1,
+    )
+
+
+async def test_files_preserve_duplicate_labels_and_personalize_after_cache(
+    site_client, db_session, monkeypatch
+):
+    client, _ = site_client
+    await seed_memory(db_session)
+    db_session.add_all(
+        [
+            agent_file(
+                1,
+                f"ops/<{MEMBER}:alice>.md",
+                f"<{MEMBER}:alice> and <{OTHER}:bob> met Alice and Bob.",
+            ),
+            agent_file(2, f"ops/<{OTHER}:bob>.md", "Second file"),
+        ]
+    )
+    await db_session.commit()
+    check = AsyncMock(wraps=public_files.page_member_names)
+    monkeypatch.setattr(public_files, "page_member_names", check)
+    for viewer, first, second in [
+        (MEMBER, "alice", "a member"),
+        (OTHER, "a member", "bob"),
+        ("", "a member", "a member"),
+    ]:
+        params = {"viewer_discord_ids": viewer}
+        listing = await client.get(FILES, params=params)
+        assert listing.headers["cache-control"] == "private, no-store"
+        items = listing.json()["files"]
+        assert [item["path"] for item in items] == [
+            f"ops/{first}.md",
+            f"ops/{second}.md",
+        ]
+        assert [item["id"] for item in items] == [str(note_uuid(1)), str(note_uuid(2))]
+        for item, body in zip(
+            items,
+            [f"{first} and {second} met a member and a member.", "Second file"],
+            strict=True,
+        ):
+            assert set(item) == {"id", "path", "updated_at"}
+            assert datetime.fromisoformat(item["updated_at"]) == AT
+            detail = await client.get(f"{FILES}/{item['id']}", params=params)
+            assert detail.headers["cache-control"] == "private, no-store"
+            assert detail.json() == {**item, "content": body}
+    assert check.await_count == 1
+
+
+async def test_files_hide_paths_lines_and_failed_checks(site_client, db_session):
+    client, _ = site_client
+    await seed_memory(db_session)
+    db_session.add_all(
+        [
+            agent_file(
+                1,
+                "visible.md",
+                f"Start\n<{OTHER}:quill> gone\n<:Quill> gone\nBob gone\nEnd",
+            ),
+            agent_file(2, f"hidden/<@{OTHER}>.md"),
+            agent_file(3, "dir/<:quill>.md"),
+            agent_file(4, "bob/file.md"),
+            agent_file(5, "<script>.md"),
+            agent_file(6, "other.md", guild=OTHER),
+            agent_file(7, "safe.md", "Safe line\n<script>hidden</script>"),
+            agent_file(8, "empty.md", f"<@{OTHER}> hidden"),
+            agent_file(9, "invalid\u2028path"),
+        ]
+    )
+    await db_session.commit()
+    assert len((await client.get(FILES)).json()["files"]) == 6
+    await opt_out(db_session, OTHER)
+    await db_session.commit()
+    items = (await client.get(FILES)).json()["files"]
+    assert [item["path"] for item in items] == ["visible.md", "safe.md", "empty.md"]
+    assert (await client.get(FILE)).json() == {**items[0], "content": "Start\nEnd"}
+    for i, content in [(7, None), (8, "")]:
+        assert (await client.get(f"{FILES}/{note_uuid(i)}")).json()[
+            "content"
+        ] == content
+    for file_id in [
+        "invalid",
+        uuid4(),
+        note_uuid(9),
+        *(note_uuid(n) for n in range(2, 7)),
+    ]:
+        response = await client.get(f"{FILES}/{file_id}")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Public file not found"}
+        assert response.headers["cache-control"] == "private, no-store"
+
+
+async def test_public_files_recheck_switch_directory_and_cross_file_names(
+    site_client, db_session
+):
+    client, _ = site_client
+    memory = await seed_memory(db_session)
+    assert (await client.get(FILES)).json() == {"files": []}
+    row = agent_file(1, "birds/wren.md", "wren")
+    source = agent_file(2, "roster", f"<{MEMBER}:wren>")
+    db_session.add_all([row, source])
+    await db_session.commit()
+    assert (await client.get(FILE)).json()["path"] == "birds/a member.md"
+    row.path = "archive/wren.md"
+    row.content = "wren moved"
+    row.revision += 1
+    await db_session.commit()
+    edited = (await client.get(FILE)).json()
+    assert edited["path"] == "archive/a member.md"
+    assert edited["content"] == "a member moved"
+    await db_session.delete(source)
+    await db_session.commit()
+    assert (await client.get(FILE)).json()["path"] == "archive/wren.md"
+    memory.facts = f"<{MEMBER}:wren>"
+    await db_session.commit()
+    assert (await client.get(FILE)).json()["content"] == "a member moved"
+    memory.public_page_enabled = False
+    await db_session.commit()
+    for url in (FILES, FILE):
+        assert (await client.get(url)).status_code == 404
+    memory.public_page_enabled = True
+    await db_session.delete(row)
+    await db_session.commit()
+    assert (await client.get(FILE)).status_code == 404
+    assert (await client.get(FILES)).json() == {"files": []}
+
+
+async def test_public_file_limits(site_client, db_session):
+    client, _ = site_client
+    await seed_memory(db_session)
+    db_session.add_all(
+        agent_file(i, "a/" * 95 + str(i), "x" * 20_000) for i in range(1, 201)
+    )
+    await db_session.commit()
+    assert len((await client.get(FILES)).json()["files"]) == 200
+    assert (await client.get(FILE)).json()["content"] == "x" * 20_000
+    for url in (FILES, FILE):
+        assert (
+            await client.get(url, params={"viewer_discord_ids": "bad"})
+        ).status_code == 422
+
+
+@pytest.mark.parametrize("change", ["opt-out", "switch", "unchanged"])
+async def test_concurrent_cold_file_reads_recheck_privacy(
+    db_session, test_engine, monkeypatch, change
+):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    memory = await seed_memory(db_session)
+    db_session.add(agent_file(1, f"<{OTHER}:bob>/notes.md"))
+    await db_session.commit()
+    loop = asyncio.get_running_loop()
+    scanning = asyncio.Event()
+    release = threading.Event()
+    scan = public_files._scan
+    revisions = []
+
+    def pause_scan(state, *args):
+        result = scan(state, *args)
+        revisions.append(state.gate_revision)
+        loop.call_soon_threadsafe(scanning.set)
+        assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(public_files, "_scan", pause_scan)
+    monkeypatch.setattr(public_files, "_refresh", asyncio.Lock())
+    maker = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with maker() as first, maker() as second:
+        leader = asyncio.create_task(public_files.public_files(first))
+        try:
+            await asyncio.wait_for(scanning.wait(), 8)
+            waiter = asyncio.create_task(public_files.public_files(second))
+            await asyncio.sleep(0)
+            assert not waiter.done()
+            if change == "opt-out":
+                await opt_out(db_session, OTHER)
+            elif change == "switch":
+                memory.public_page_enabled = False
+            await db_session.commit()
+        finally:
+            release.set()
+        left, right = await asyncio.gather(leader, waiter)
+    assert left is right
+    if change == "switch":
+        assert left is None and not public_files._cache
+    else:
+        assert bool(left.paths) is (change == "unchanged")
+        assert list(public_files._cache) == [left.state]
+        assert revisions == ([0, 1] if change == "opt-out" else [0])
+
+
+async def test_file_failures_do_not_log_data(
+    site_client, db_session, monkeypatch, caplog
+):
+    client, _ = site_client
+    await seed_memory(db_session)
+    db_session.add(agent_file(1, "private-path", "private-text"))
+    await db_session.commit()
+    caplog.clear()
+
+    def fail(*args):
+        raise ValueError("private-path private-text")
+
+    monkeypatch.setattr(public_files, "_scan", fail)
+    for url in (FILES, FILE):
+        response = await client.get(url)
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "private, no-store"
+        for value in ("private-path", "private-text"):
+            assert value not in response.text and value not in caplog.text
