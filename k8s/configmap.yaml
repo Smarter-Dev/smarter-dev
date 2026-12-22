@@ -45,12 +45,11 @@ data:
   # at startup. "Chat" below includes the handlers members make with it.
   # QUBIT_USER_ID: recognise Qubit as the bot. Set it first and keep it.
   # QUBIT_TEST_CHANNEL_IDS: comma-separated channels where chat posts as Qubit.
-  # Now: the private #hall-of-leaders.
   # QUBIT_SWITCHED_AT: chat posts as Qubit everywhere. ISO 8601 with a timezone;
   # replies to the existing bot's messages from after this time are not chat.
   QUBIT_USER_ID: "1584947190579732483"
-  QUBIT_TEST_CHANNEL_IDS: "644309581476003860"
-  QUBIT_SWITCHED_AT: ""
+  QUBIT_TEST_CHANNEL_IDS: ""
+  QUBIT_SWITCHED_AT: "2026-12-22T17:50:00Z"
 
   # Public pages keep their canonical, OG and policy links on the public host.
   SITE_BASE_URL: "https://smarter.dev"
