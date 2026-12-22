@@ -62,6 +62,7 @@ from smarter_dev.bot.forum_posts import post_info
 from smarter_dev.bot.forum_posts import thread_label
 from smarter_dev.bot.plugins.admin_gate import is_admin
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
 from smarter_dev.bot.privacy.gate import blank_proactive_messages
@@ -283,11 +284,16 @@ async def deny_without_moderator_permissions(ctx, denial_message: str) -> bool:
 def event_engages_bot(message, bot_user_id: str) -> bool:
     """True when the message @mentions the bot or replies to a bot message."""
     mention_ids = getattr(message, "user_mentions_ids", None) or ()
-    if bot_user_id in {str(mention_id) for mention_id in mention_ids}:
+    identities = identities_for(bot_user_id)
+    if identities.mention_counts(
+        mention_ids, getattr(message, "id", None), getattr(message, "content", None)
+    ):
         return True
     referenced = getattr(message, "referenced_message", None)
     author = getattr(referenced, "author", None) if referenced else None
-    return author is not None and str(author.id) == bot_user_id
+    return author is not None and identities.reply_counts(
+        author.id, getattr(referenced, "id", None)
+    )
 
 
 async def dispatch_response(
@@ -1988,7 +1994,9 @@ def _engagement_notification(
     """Build a mention/reply notification for the guild agent, verbatim."""
     channel_name = _notification_channel_name(bot, state.channel_id)
     mention_ids = getattr(message, "user_mentions_ids", None) or ()
-    if bot_user_id in {str(mention_id) for mention_id in mention_ids}:
+    if identities_for(bot_user_id).mention_counts(
+        mention_ids, message.id, message.content
+    ):
         return mention_notification(
             converted,
             channel_id=state.channel_id,
@@ -2277,7 +2285,10 @@ async def on_guild_reaction(event: hikari.GuildReactionAddEvent) -> None:
     if get_blocked_users().is_blocked(event.user_id):
         return  # a blocked reactor's reaction is dropped entirely
     me = run.bot.get_me()
-    if me is None or str(event.user_id) == str(me.id):
+    if me is None:
+        return
+    identities = identities_for(me.id)
+    if identities.is_me(event.user_id):
         return
     service = run.settings_service()
     if service is None:
@@ -2301,7 +2312,9 @@ async def on_guild_reaction(event: hikari.GuildReactionAddEvent) -> None:
             log_exception(logger, "proactive reaction message fetch failed", level=logging.WARNING)
             return
     author = getattr(message, "author", None)
-    if author is None or str(author.id) != str(me.id):
+    # Judged as a reply to that message would be: what the existing bot writes
+    # after the cutoff (a moderation notice) is not the chat bot's.
+    if author is None or not identities.reply_counts(author.id, event.message_id):
         return
     reactor = getattr(event, "member", None)
     reactor_name = (

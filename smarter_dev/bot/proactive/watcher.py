@@ -23,6 +23,7 @@ from pydantic_ai import Agent
 from pydantic_ai import PromptedOutput
 from pydantic_ai.models import Model
 
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.shared.request_usage import RequestTokens
 from smarter_dev.shared.request_usage import response_request_tokens
 from smarter_dev.shared.usage_meter import UsageMeter
@@ -88,12 +89,13 @@ def build_watcher_prompt(
     bot_user_id: str,
     bot_display_name: str = "the bot",
 ) -> str:
+    bot = identities_for(bot_user_id).for_prompt(bot_display_name)
     return f"""\
-The bot goes by the name "{bot_display_name}" and its Discord user id is \
-{bot_user_id}: `<@{bot_user_id}>` inside a message is a mention of the bot, \
-a message addressing "{bot_display_name}" by name (with or without an @) is \
+The bot goes by the name "{bot.name}" and its Discord user id is \
+{bot.user_id}: `<@{bot.user_id}>` inside a message is a mention of the bot, \
+a message addressing "{bot.name}" by name (with or without an @) is \
 directed at the bot, and transcript lines marked [BOT] are the bot's own \
-messages.
+messages.{bot.watcher_note}
 
 WAKE CRITERIA:
 {instructions}
@@ -126,9 +128,10 @@ def build_jev_watcher_instructions(
     bot_display_name: str,
 ) -> str:
     """Framing shared by Jev's field-level questions."""
+    bot = identities_for(bot_user_id).for_prompt(bot_display_name)
     return f"""\
 Classify Discord activity for a proactive bot. The bot's display name is
-"{bot_display_name}" and its Discord user id is {bot_user_id}. Judge only the
+"{bot.name}" and its Discord user id is {bot.user_id}.{bot.watcher_note} Judge only the
 section labeled NEW MESSAGES; use RECENT CHANNEL CONTEXT only for meaning.
 
 Explicit wake criteria:

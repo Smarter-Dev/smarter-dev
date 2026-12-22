@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from dotenv import load_dotenv
+from pydantic import AwareDatetime
 from pydantic import Field
 from pydantic import field_validator
 from pydantic import model_validator
@@ -87,6 +90,22 @@ class Settings(BaseSettings):
     discord_application_id: str = Field(
         default="",
         description="Discord application ID",
+    )
+
+    # Qubit, the chat bot's second identity (bot/bot_identities.py). Both
+    # empty: one bot, as before. A bad value stops startup, so a rollout keeps
+    # the old pods rather than running with half an identity.
+    qubit_user_id: str = Field(
+        default="",
+        pattern=r"^([1-9][0-9]{16,19})?$",
+        description="Qubit's Discord user ID; recognised as soon as it is set",
+    )
+    qubit_switched_at: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "When chat moved to Qubit, ISO 8601 with a timezone. The existing "
+            "bot is addressed only by what predates it"
+        ),
     )
 
     # Discord Voice Messages
@@ -370,6 +389,17 @@ class Settings(BaseSettings):
                 # These two defaults are public placeholder strings; outside dev
                 # they must not stand in for a missing secret.
                 setattr(self, field, "" if field in REQUIRED_OUTSIDE_DEV else default)
+        return self
+
+    @field_validator("qubit_switched_at", mode="before")
+    @classmethod
+    def blank_cutoff_is_unset(cls, value: Any) -> Any:
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def cutoff_needs_qubit(self) -> Settings:
+        if self.qubit_switched_at is not None and not self.qubit_user_id:
+            raise ValueError("QUBIT_SWITCHED_AT needs QUBIT_USER_ID")
         return self
 
     @field_validator("environment")

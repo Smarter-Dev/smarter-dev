@@ -26,6 +26,7 @@ from redis.exceptions import RedisError
 from smarter_dev.bot.forum_posts import effective_settings
 from smarter_dev.bot.forum_posts import forum_parents
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.services.chat_engine_registry import get_chat_engine_registry
 from smarter_dev.bot.services.chat_memory import get_chat_memory
@@ -242,12 +243,19 @@ async def _proactive_channel(bot: Any, event: hikari.MessageCreateEvent) -> bool
 
 def _bot_was_engaged(event: hikari.MessageCreateEvent, bot_user_id: int) -> bool:
     """True if the message @mentions the bot or replies to one of its messages."""
-    if event.message.user_mentions_ids and bot_user_id in event.message.user_mentions_ids:
+    identities = identities_for(bot_user_id)
+    if identities.mention_counts(
+        event.message.user_mentions_ids or (),
+        event.message.id,
+        getattr(event.message, "content", None),
+    ):
         return True
     ref = event.message.referenced_message
-    if ref is not None and ref.author and ref.author.id == bot_user_id:
-        return True
-    return False
+    return bool(
+        ref is not None
+        and ref.author
+        and identities.reply_counts(ref.author.id, ref.id)
+    )
 
 
 OPTED_OUT_NOTICE = (
