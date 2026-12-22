@@ -6267,7 +6267,7 @@ class ProactiveChannelSettings(Base):
 
 
 class ProactiveScheduledWake(Base):
-    """One-shot reminder. A dead letter loses its text and routing ids."""
+    """One row per reminder or series. A dead letter loses its text and routing ids."""
 
     __tablename__ = "proactive_scheduled_wakes"
 
@@ -6278,6 +6278,10 @@ class ProactiveScheduledWake(Base):
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     claimed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    repeat_every_seconds: Mapped[int | None] = mapped_column(Integer)
+    runs_left: Mapped[int | None] = mapped_column(BigInteger)
+    run_id: Mapped[UUID | None] = mapped_column(PostgresUUID(as_uuid=True))
+    first_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(String(32))
 
 

@@ -96,19 +96,19 @@ async def test_boundaries_cap_and_cancel(client):
         {"delay_seconds": 1, "note": "a" * 501},
     ]:
         assert (await client.post(PATH, json=NOTE | bad)).status_code in (400, 422)
-    for _ in range(20):
+    for _ in range(25):
         created = await client.post(PATH, json=NOTE | {"delay_seconds": 31 * 86400})
         assert created.status_code == 200
         assert created.json()["due_at"] == "2027-01-21T12:00:00Z"
     assert (
         await client.post(PATH, json=NOTE | {"delay_seconds": 1})
     ).status_code == 409
-    assert len((await client.get(PATH)).json()) == 20
+    assert len((await client.get(PATH)).json()) == 25
     key = created.json()["id"]
     assert not (await client.delete(f"{ROOT}/guilds/999/{key}")).json()
     assert (await client.delete(f"{PATH}/{key}")).json()
     assert not (await client.delete(f"{PATH}/{key}")).json()
-    assert len((await client.get(PATH)).json()) == 19
+    assert len((await client.get(PATH)).json()) == 24
 
 
 async def test_restart_expiry_and_stale_completion(client, monkeypatch):
@@ -206,3 +206,212 @@ async def test_concurrent_claimers_one_winner_then_purge_during_dispatch(
             assert await session.get(wakes.Wake, row.id) is None
     finally:
         await engine.dispose()
+
+
+SERIES = NOTE | {"delay_seconds": 60, "repeat_every_seconds": 3600}
+LIST = PATH + "?recurring=true"
+DISCOVER = ROOT + "/due?recurring=true"
+
+
+def clock(monkeypatch, moment):
+    monkeypatch.setattr(wakes, "now", lambda: moment)
+
+
+async def create_series(client, **options):
+    response = await client.post(PATH, json=SERIES | options)
+    assert response.status_code == 200
+    return response.json()
+
+
+async def claim_run(client, row):
+    return (await client.post(f"{PATH}/{row['id']}/claim?recurring=true")).json()
+
+
+async def finish_run(client, row, success=True):
+    return (
+        await client.post(
+            f"{PATH}/{row['id']}/finish",
+            params={
+                "attempt": row["attempts"],
+                "success": success,
+                "run_id": row["run_id"],
+            },
+        )
+    ).json()
+
+
+async def test_series_validation_and_legacy_shape(client):
+    for bad in [
+        {"repeat_every_seconds": None, "repeat_count": 2},
+        {"repeat_every_seconds": 3599},
+        {"repeat_every_seconds": 31 * 86400 + 1},
+        {"repeat_every_seconds": "3600"},
+        {"repeat_count": 0},
+        {"repeat_count": 1.5},
+        {"repeat_count": "3"},
+        {"repeat_count": True},
+    ]:
+        assert (await client.post(PATH, json=SERIES | bad)).status_code in (400, 422)
+    one = (await client.post(PATH, json=NOTE | {"delay_seconds": 5})).json()
+    assert set(one) == {"id", "guild_id", "channel_id", "note", "attempts", "due_at"}
+    series = await create_series(client, repeat_every_seconds=31 * 86400)
+    assert series["runs_left"] is None
+    assert series["first_due_at"] == series["due_at"]
+    assert (await client.get(PATH)).json() == [one]
+    assert (await client.get(LIST)).json() == [one, series]
+
+
+async def test_rollback_catch_up_grid_lost_ack_and_stale_finish(client, monkeypatch):
+    series = await create_series(client, repeat_count=2)
+    clock(monkeypatch, START + timedelta(days=15, minutes=44))
+    path = PATH + "/" + series["id"]
+    assert (await client.post(ROOT + "/due")).json() == []
+    assert (await client.post(path + "/claim")).json() is None
+    assert (await client.post(DISCOVER)).json() == [
+        {key: series[key] for key in ("id", "guild_id", "channel_id")}
+    ]
+    first = await claim_run(client, series)
+    assert first == series | {"attempts": 1}
+    assert not (await client.post(path + "/finish?attempt=1&success=true")).json()
+    assert await finish_run(client, first)
+    assert not await finish_run(client, first)
+    assert (await client.post(DISCOVER)).json() == []
+    [pending] = (await client.get(LIST)).json()
+    assert pending["due_at"] == "2027-01-05T13:01:00Z"
+    assert pending["attempts"] == 0 and pending["runs_left"] == 1
+    clock(monkeypatch, datetime.fromisoformat(pending["due_at"]))
+    second = await claim_run(client, series)
+    assert second["attempts"] == 1 and second["run_id"] != first["run_id"]
+    assert not await finish_run(client, first)
+    assert await finish_run(client, second)
+    assert (await client.get(LIST)).json() == []
+
+
+@pytest.mark.parametrize("crash", [False, True])
+async def test_failed_run_advances_and_resets_lease(client, monkeypatch, crash):
+    series = await create_series(client)
+    for i in range(1, 4):
+        clock(monkeypatch, START + i * wakes.LEASE)
+        claimed = await claim_run(client, series)
+        assert claimed["run_id"] == series["run_id"]
+        assert claimed["attempts"] == i
+        if not crash or i < 3:
+            assert await finish_run(client, claimed, False) == (i == 3)
+    clock(monkeypatch, START + 4 * wakes.LEASE)
+    assert (await client.post(DISCOVER)).json() == []
+    clock(monkeypatch, START + timedelta(hours=1, minutes=1))
+    second = await claim_run(client, series)
+    assert second["attempts"] == 1 and second["runs_left"] is None
+    assert second["run_id"] != claimed["run_id"]
+    assert not await finish_run(client, claimed, False)
+
+
+@pytest.mark.parametrize("count", [None, 1, 10**10])
+async def test_years_late_even_on_last_run(client, db_session, monkeypatch, count):
+    from smarter_dev.web.retention import run_retention_sweep
+
+    row = await create_series(client, repeat_count=count)
+    late = START + timedelta(days=1000, minutes=34)
+    clock(monkeypatch, late)
+    monkeypatch.setenv("PROACTIVE_AGENT_EXECUTION_MODE", "external")
+    await run_retention_sweep(db_session, now=late)
+    assert (await client.post(ROOT + "/due")).json() == []
+    assert (await client.post(DISCOVER)).json()
+    claimed = await claim_run(client, row)
+    assert claimed["runs_left"] == count
+    assert claimed["due_at"] == row["first_due_at"]
+    assert await finish_run(client, claimed)
+    assert (await client.post(DISCOVER)).json() == []
+    remaining = (await client.get(LIST)).json()
+    if count == 1:
+        assert remaining == []
+    else:
+        [pending] = remaining
+        assert pending["first_due_at"] == row["first_due_at"]
+        assert datetime.fromisoformat(pending["due_at"]) == late + timedelta(minutes=27)
+        assert pending["runs_left"] == (None if count is None else count - 1)
+
+
+async def test_open_ended_unowned_cleanup_without_polling(
+    client, db_session, monkeypatch
+):
+    from smarter_dev.web.retention import run_retention_sweep
+
+    row = await create_series(client)
+    monkeypatch.setenv("PROACTIVE_AGENT_EXECUTION_MODE", "external")
+    monkeypatch.setenv("PROACTIVE_AGENT_EMBEDDED_GUILD_IDS", GUILD)
+    result = await run_retention_sweep(db_session, now=START)
+    assert result.counts["unowned_memory_notes"] == 1
+    assert await db_session.get(wakes.Wake, UUID(row["id"])) is None
+
+
+async def test_repeat_count_storage_boundary(client):
+    row = await create_series(client, repeat_count=2**63 - 1)
+    assert row["runs_left"] == 2**63 - 1
+    overflow = await client.post(PATH, json=SERIES | {"repeat_count": 2**63})
+    assert overflow.status_code == 400
+    assert "repeat_count exceeds storage capacity" in overflow.json()["detail"]
+
+
+@pytest.mark.parametrize("action", ["cancel", "opt_out", "purge"])
+async def test_series_removed_midrun(
+    client, db_session, test_engine, monkeypatch, action
+):
+    from smarter_dev.shared.privacy_purge import PurgeTarget
+    from smarter_dev.web.chat_memory_purge import purge_guild_memory
+
+    member = "123456789101112131"
+    row = await create_series(client, note=f"Follow up with <{member}:kai>")
+    clock(monkeypatch, START + timedelta(minutes=2))
+    claimed = await claim_run(client, row)
+    if action == "opt_out":
+        await add_blocked_user(db_session, member)
+        await db_session.commit()
+        assert (await client.get(LIST)).json() == []
+    elif action == "cancel":
+        assert (await client.delete(PATH + "/" + row["id"])).json()
+    else:
+        await purge_guild_memory(
+            async_sessionmaker(test_engine, expire_on_commit=False),
+            guild_id=GUILD,
+            target=PurgeTarget(user_id=member, names=()),
+            now=START,
+        )
+    assert await finish_run(client, claimed) == (action == "opt_out")
+    assert await db_session.get(wakes.Wake, UUID(row["id"])) is None
+
+
+async def test_repeat_count_includes_first(client, monkeypatch):
+    row = await create_series(client, repeat_count=101)
+    for i in range(101):
+        clock(monkeypatch, START + timedelta(hours=i, minutes=1))
+        claimed = await claim_run(client, row)
+        assert claimed["runs_left"] == 101 - i
+        assert await finish_run(client, claimed)
+    assert (await client.get(LIST)).json() == []
+
+
+async def test_opt_out_between_series_claims_removes_even_a_retry(
+    client, db_session, monkeypatch
+):
+    member = "123456789101112131"
+    row = await create_series(client, note=f"Follow up with <{member}:kai>")
+    clock(monkeypatch, START + wakes.LEASE)
+    assert (await claim_run(client, row))["attempts"] == 1
+    await add_blocked_user(db_session, member)
+    await db_session.commit()
+    clock(monkeypatch, START + 2 * wakes.LEASE)
+    assert (await client.get(LIST)).json() == []
+    assert await claim_run(client, row) is None
+    assert await db_session.get(wakes.Wake, UUID(row["id"])) is None
+
+
+async def test_open_ended_series_keeps_start_across_many_runs(client, monkeypatch):
+    row = await create_series(client, repeat_every_seconds=31 * 86400)
+    for index in range(103):
+        clock(monkeypatch, START + timedelta(days=31 * index, minutes=1))
+        claimed = await claim_run(client, row)
+        assert claimed["first_due_at"] == row["due_at"]
+        assert claimed["runs_left"] is None
+        assert await finish_run(client, claimed)
+    assert len((await client.get(LIST)).json()) == 1
