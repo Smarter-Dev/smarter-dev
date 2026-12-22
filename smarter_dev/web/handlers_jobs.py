@@ -24,6 +24,7 @@ from skrift.workers import RetryPolicy, WorkerContext, handler
 
 from smarter_dev.shared.config import get_settings
 from smarter_dev.shared.database import get_db_session_context
+from smarter_dev.shared.qubit import posts_as_qubit
 from smarter_dev.shared.redis_client import get_redis_client
 from smarter_dev.web.handler_budget import HandlerBudget
 from smarter_dev.web.handler_caps import (
@@ -116,8 +117,13 @@ async def _run_handler_fire(payload: HandlerFirePayload, context: WorkerContext)
     # The emitter carries the fire's guild so list_threads() can hit the
     # guild-scoped active-threads endpoint; without it the URL is malformed.
     redis = get_redis_client()
+    # A handler has one sender: its own channel decides, also for the threads it
+    # posts in, though a test channel's threads are not listed themselves.
     emitter = DiscordEmitter(
-        bot_token=settings.discord_bot_token, guild_id=guild_id, redis=redis
+        bot_token=settings.discord_bot_token,
+        guild_id=guild_id,
+        redis=redis,
+        sends_as_qubit=posts_as_qubit(channel_id),
     )
     limiter = WindowedLimiter(redis=redis)
     # The timer limiter is a separate 3600s window (self.limiter is fixed at 60s).

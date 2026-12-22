@@ -7,7 +7,9 @@ solely through the metered external functions in
 :mod:`smarter_dev.web.handler_runtime`.
 
 Kept deliberately small: send a message, edit a bot-authored message, add a
-reaction, rename a channel. Request plumbing lives in
+reaction, rename a channel. A member's channel handler posts as Qubit where the
+chat bot does (``sends_as_qubit``); reads, and everything an admin handler does,
+stay on the existing bot. Request plumbing lives in
 :mod:`smarter_dev.web.discord_rest`, shared with ``AdminActor``.
 """
 
@@ -21,11 +23,14 @@ from typing import Any
 from typing import ClassVar
 from urllib.parse import quote
 
+import httpx
+
 from smarter_dev.shared.guild_event_log import (
     BOT_DM_KIND,
     BOT_MESSAGE_KIND,
     bot_message_event,
 )
+from smarter_dev.shared.qubit import usable_token
 from smarter_dev.web.discord_rest import DiscordBotClient, DiscordRestError
 from smarter_dev.web.guild_event_recorder import record_guild_event
 
@@ -89,6 +94,7 @@ _THREAD_CHANNEL_TYPES = (10, 11, 12)
 # Discord channel ``type`` for a standalone public thread created via
 # POST /channels/{id}/threads (no starter message).
 _PUBLIC_THREAD_TYPE = 11
+_PRIVATE_THREAD_TYPE = 12
 
 # Discord's ``GET /guilds/{id}/members`` returns at most 1000 rows per page,
 # paged by an ``after`` snowflake cursor. The role filter has no server-side
@@ -170,6 +176,11 @@ class DiscordEmitter(DiscordBotClient):
     # ``_resolve_dm_channel``). Defaulted to None so message-only constructions
     # (scripts/announce.py, tests) keep working with no cache at all.
     redis: Any | None = None
+    # Whether messages, reactions, threads and forum posts go out as Qubit.
+    sends_as_qubit: bool = False
+    # Threads only a moderator may post in. Qubit is none, so they stay with
+    # the existing bot.
+    _moderator_threads: set[str] = field(default_factory=set)
     # Per-fire cache of user_id -> opened DM channel id, so repeated relay
     # replies to one user (send_dm) open the channel once. One emitter is built
     # per fire in admin_handlers_jobs, so this is naturally fire-scoped; the
@@ -178,6 +189,45 @@ class DiscordEmitter(DiscordBotClient):
 
     user_agent: ClassVar[str] = "SmarterDev-Handlers/1.0"
     error_type: ClassVar[type[DiscordRestError]] = DiscordEmitError
+
+    async def _emit(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        channel_id: str,
+        needs_moderator: bool = False,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """Send something members see: as Qubit when this emitter does.
+
+        A failed Qubit send is logged at ERROR and raised, never sent by the
+        existing bot instead. A 404 is not logged: the target is gone, which
+        says nothing about Qubit. Never the message text or Discord's words.
+        """
+        if (
+            not self.sends_as_qubit
+            or needs_moderator
+            or channel_id in self._moderator_threads
+        ):
+            return await self._request(method, endpoint, **kwargs)
+        try:
+            token = usable_token()
+            if token is None:
+                raise DiscordEmitError("Qubit has no usable token")
+            return await self._request(
+                method, endpoint, headers={"Authorization": f"Bot {token}"}, **kwargs
+            )
+        except Exception as error:
+            status = getattr(error, "status_code", None)
+            if status != 404:
+                logger.error(
+                    "Qubit send failed feature=handler channel=%s status=%s error=%s",
+                    channel_id,
+                    status,
+                    type(error).__name__,
+                )
+            raise
 
     async def create_message(
         self,
@@ -207,8 +257,11 @@ class DiscordEmitter(DiscordBotClient):
             "allowed_mentions": _allowed_mentions(ping_role_id),
         }
         try:
-            response = await self._request(
-                "POST", f"/channels/{channel_id}/messages", json=payload
+            response = await self._emit(
+                "POST",
+                f"/channels/{channel_id}/messages",
+                channel_id=channel_id,
+                json=payload,
             )
         except DiscordEmitError as error:
             if tolerate_missing_target and error.status_code in (403, 404):
@@ -396,9 +449,10 @@ class DiscordEmitter(DiscordBotClient):
         cleaned = emoji.strip().lstrip("<").rstrip(">")
         encoded = quote(cleaned, safe="")
         try:
-            await self._request(
+            await self._emit(
                 "PUT",
                 f"/channels/{channel_id}/messages/{message_id}/reactions/{encoded}/@me",
+                channel_id=channel_id,
             )
         except DiscordEmitError as error:
             if error.status_code in (403, 404):
@@ -465,7 +519,9 @@ class DiscordEmitter(DiscordBotClient):
         else:
             endpoint = f"/channels/{channel_id}/threads"
             payload = {"name": name, "type": _PUBLIC_THREAD_TYPE}
-        response = await self._request("POST", endpoint, json=payload)
+        response = await self._emit(
+            "POST", endpoint, channel_id=channel_id, json=payload
+        )
         return str(response.json().get("id", ""))
 
     async def create_post(
@@ -484,12 +540,16 @@ class DiscordEmitter(DiscordBotClient):
             "name": title,
             "message": {"content": content, "allowed_mentions": _allowed_mentions()},
         }
+        needs_moderator = False
         if tag_names:
             channel = await self._request("GET", f"/channels/{channel_id}")
-            id_by_name = {
-                tag.get("name", ""): str(tag["id"])
-                for tag in channel.json().get("available_tags", [])
-            }
+            available = channel.json().get("available_tags", [])
+            id_by_name = {tag.get("name", ""): str(tag["id"]) for tag in available}
+            # A "moderated" tag is one only a moderator may apply.
+            needs_moderator = any(
+                tag.get("moderated") and tag.get("name", "") in tag_names
+                for tag in available
+            )
             unknown = [name for name in tag_names if name not in id_by_name]
             if unknown:
                 valid = ", ".join(sorted(id_by_name)) or "(none)"
@@ -497,8 +557,12 @@ class DiscordEmitter(DiscordBotClient):
                     f"unknown forum tag(s): {', '.join(unknown)}. valid tags: {valid}"
                 )
             payload["applied_tags"] = [id_by_name[name] for name in tag_names]
-        response = await self._request(
-            "POST", f"/channels/{channel_id}/threads", json=payload
+        response = await self._emit(
+            "POST",
+            f"/channels/{channel_id}/threads",
+            channel_id=channel_id,
+            needs_moderator=needs_moderator,
+            json=payload,
         )
         return str(response.json().get("id", ""))
 
@@ -571,7 +635,9 @@ class DiscordEmitter(DiscordBotClient):
     async def get_thread_parent_id(self, thread_id: str) -> str | None:
         """Parent channel id of ``thread_id`` when it is a thread, else ``None``.
 
-        Supports the runtime's home-channel-thread send check. A 404 (gone
+        Supports the runtime's home-channel-thread send check, which runs before
+        every send to a thread, and notes a locked or private one for ``_emit``:
+        Discord lets only moderators post there. A 404 (gone
         channel) returns ``None``; a non-thread channel returns ``None``; any
         other failure raises.
         """
@@ -584,5 +650,8 @@ class DiscordEmitter(DiscordBotClient):
         channel = response.json()
         if channel.get("type") not in _THREAD_CHANNEL_TYPES:
             return None
+        locked = (channel.get("thread_metadata") or {}).get("locked")
+        if locked or channel.get("type") == _PRIVATE_THREAD_TYPE:
+            self._moderator_threads.add(thread_id)
         parent_id = channel.get("parent_id")
         return str(parent_id) if parent_id else None

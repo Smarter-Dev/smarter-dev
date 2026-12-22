@@ -19,6 +19,7 @@ from smarter_dev.bot import leadership
 from smarter_dev.bot import qubit_gateway
 from smarter_dev.bot.plugins import model_override
 from smarter_dev.bot.qubit_gateway import QubitGateway
+from smarter_dev.shared import qubit
 
 TOKEN = "qubit-token"
 
@@ -291,7 +292,7 @@ async def test_made_only_when_switched_on_with_a_token(on, token, made, monkeypa
         qubit_test_channels=frozenset(),
         qubit_bot_token=token,
     )
-    monkeypatch.setattr(client.chat_sender, "get_settings", lambda: settings)
+    monkeypatch.setattr(qubit, "get_settings", lambda: settings)
     gateway = client.create_qubit_gateway(Mock(), Mock())
     assert isinstance(gateway, QubitGateway) is made
 
