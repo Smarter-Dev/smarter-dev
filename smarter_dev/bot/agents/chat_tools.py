@@ -31,6 +31,7 @@ from smarter_dev.bot.agents.image_prompt_reviewer import review_image_prompt
 from smarter_dev.bot.agents.media_reader import describe_media
 from smarter_dev.bot.agents.url_registry import resolve_escaped_url
 from smarter_dev.bot.agents.web_summarizer import summarize_web_content
+from smarter_dev.bot.chat_sender import chat_rest
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.gate import redact
 from smarter_dev.bot.privacy.gate import refuses
@@ -184,7 +185,9 @@ async def _post_status(ctx: RunContext[ChatDeps], text: str) -> None:
     visibly in the chat already.
     """
     try:
-        await ctx.deps.bot.rest.create_message(
+        await chat_rest(
+            ctx.deps.bot, ctx.deps.channel_id, "status"
+        ).create_message(
             ctx.deps.channel_id,
             f"> -# {text}"[:2000],
             flags=hikari.MessageFlag.SUPPRESS_EMBEDS,
@@ -671,7 +674,9 @@ async def add_reaction(
         logger.warning("add_reaction: empty emoji for message_id=%s", message_id)
         return {"ok": False, "error": "empty emoji"}
     try:
-        await bot.rest.add_reaction(ctx.deps.channel_id, int(message_id), cleaned)
+        await chat_rest(bot, ctx.deps.channel_id, "reaction").add_reaction(
+            ctx.deps.channel_id, int(message_id), cleaned
+        )
         logger.info(
             "add_reaction OK channel=%s message_id=%s emoji=%r",
             ctx.deps.channel_id,

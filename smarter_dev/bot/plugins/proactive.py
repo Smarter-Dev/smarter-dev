@@ -52,6 +52,7 @@ from smarter_dev.bot import leadership
 from smarter_dev.bot.agents.response_fitting import SUMMARIZE_THRESHOLD
 from smarter_dev.bot.agents.response_fitting import fit_writer_message
 from smarter_dev.bot.agents.response_fitting import split_for_discord
+from smarter_dev.bot.chat_sender import chat_rest
 from smarter_dev.bot.forum_posts import EffectiveSettings
 from smarter_dev.bot.forum_posts import cached_thread_label
 from smarter_dev.bot.forum_posts import effective_settings
@@ -333,7 +334,9 @@ async def dispatch_response(
             kwargs["reply"] = reply_target
         part = await bot_channel_mentions(part, bot, guild_id)
         try:
-            await bot.rest.create_message(channel_id, part, **kwargs)
+            await chat_rest(bot, channel_id, "reply").create_message(
+                channel_id, part, **kwargs
+            )
         except Exception:  # noqa: BLE001 — one failed part must not kill the wake
             log_exception(logger, "proactive send failed")
             break
@@ -1873,7 +1876,9 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             ):
                 continue
             try:
-                await run.bot.rest.add_reaction(
+                await chat_rest(
+                    run.bot, reaction.channel_id, "reaction"
+                ).add_reaction(
                     int(reaction.channel_id),
                     int(reaction.message_id),
                     reaction.emoji,
@@ -1908,7 +1913,9 @@ async def _consume_guild_once(state: GuildAgentState) -> None:
             if reply_target is not None:
                 image_kwargs["reply"] = reply_target
             try:
-                await run.bot.rest.create_message(int(channel_id), **image_kwargs)
+                await chat_rest(run.bot, channel_id, "image").create_message(
+                    int(channel_id), **image_kwargs
+                )
             except Exception:  # noqa: BLE001 — images are best-effort extras
                 log_exception(logger, "proactive image post failed")
 

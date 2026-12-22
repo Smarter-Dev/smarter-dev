@@ -40,6 +40,16 @@ data:
   PROACTIVE_WATCHER_MODEL: "typesafe:jev-1.16.0"
   PROACTIVE_SKIM_MODEL: "claude-haiku-5-5"
 
+  # Qubit, the chat bot's second Discord app (#595). Empty: one bot, as before.
+  # The bot and proactive-agent both read these at startup.
+  # QUBIT_USER_ID: recognise Qubit as the bot. Set it first and keep it.
+  # QUBIT_TEST_CHANNEL_IDS: comma-separated channels where chat posts as Qubit.
+  # QUBIT_SWITCHED_AT: chat posts as Qubit everywhere. ISO 8601 with a timezone;
+  # replies to the existing bot's messages from after this time are not chat.
+  QUBIT_USER_ID: ""
+  QUBIT_TEST_CHANNEL_IDS: ""
+  QUBIT_SWITCHED_AT: ""
+
   # Public pages keep their canonical, OG and policy links on the public host.
   SITE_BASE_URL: "https://smarter.dev"
   # Explicit billing-only preview opt-in; does not change global/public links.

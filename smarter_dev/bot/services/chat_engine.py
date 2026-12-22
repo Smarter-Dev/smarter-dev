@@ -79,6 +79,7 @@ from smarter_dev.bot.agents.response_fitting import fit_writer_message
 from smarter_dev.bot.agents.response_fitting import split_for_discord
 from smarter_dev.bot.agents.writer_agent import build_writer_prompt
 from smarter_dev.bot.agents.writer_agent import get_writer_agent
+from smarter_dev.bot.chat_sender import chat_rest
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
 from smarter_dev.bot.privacy.blocked_users import redact_blocked_mentions
@@ -1478,7 +1479,7 @@ class ChannelEngine:
         if reply_to is not None:
             kwargs["reply"] = reply_to
         try:
-            await self.bot.rest.create_message(self.channel_id, **kwargs)
+            await self._sender("latex").create_message(self.channel_id, **kwargs)
             return True
         except Exception:
             log_exception(
@@ -1535,7 +1536,7 @@ class ChannelEngine:
             kwargs = dict(base_kwargs)
             if attachments:
                 kwargs["attachments"] = attachments
-            await self.bot.rest.create_message(self.channel_id, **kwargs)
+            await self._sender("reply").create_message(self.channel_id, **kwargs)
             return True
         except Exception as err:
             if not attachments:
@@ -1561,7 +1562,7 @@ class ChannelEngine:
             if isinstance(err, hikari.ForbiddenError):
                 text_only["content"] = (content + _ATTACH_PERM_NOTE)[:2000]
             try:
-                await self.bot.rest.create_message(self.channel_id, **text_only)
+                await self._sender("reply").create_message(self.channel_id, **text_only)
                 return True
             except Exception:
                 log_exception(
@@ -1587,7 +1588,7 @@ class ChannelEngine:
             }
             if reply_to is not None:
                 kwargs["reply"] = reply_to
-            await self.bot.rest.create_message(self.channel_id, **kwargs)
+            await self._sender("image").create_message(self.channel_id, **kwargs)
             return True
         except Exception as err:
             log_exception(
@@ -1601,7 +1602,7 @@ class ChannelEngine:
                     note_kwargs: dict[str, Any] = {"content": _ATTACH_PERM_NOTE.strip()}
                     if reply_to is not None:
                         note_kwargs["reply"] = reply_to
-                    await self.bot.rest.create_message(self.channel_id, **note_kwargs)
+                    await self._sender("image").create_message(self.channel_id, **note_kwargs)
                 except Exception:
                     log_exception(
                         logger,
@@ -2256,7 +2257,7 @@ class ChannelEngine:
                 continue
             for warning in warnings or ():
                 try:
-                    await self.bot.rest.create_message(
+                    await self._sender("usage_warning").create_message(
                         self.channel_id,
                         content=format_usage_warning_notice(user_id, warning),
                         user_mentions=[int(user_id)],
@@ -2385,6 +2386,10 @@ class ChannelEngine:
         """
         return getattr(self.bot, "d", {}).get("api_client")
 
+    def _sender(self, feature: str) -> Any:
+        """Who posts this channel's chat: the existing bot, or Qubit."""
+        return chat_rest(self.bot, self.channel_id, feature)
+
     async def _post_error(self, text: str, *, reply_to: int | None = None) -> None:
         """Send a brief, user-facing error message to the channel.
 
@@ -2395,7 +2400,7 @@ class ChannelEngine:
             kwargs: dict[str, Any] = {"content": text[:2000]}
             if reply_to is not None:
                 kwargs["reply"] = reply_to
-            await self.bot.rest.create_message(self.channel_id, **kwargs)
+            await self._sender("error").create_message(self.channel_id, **kwargs)
         except Exception:
             log_exception(logger, "Failed to post error message", level=logging.DEBUG)
 
@@ -2417,7 +2422,7 @@ class ChannelEngine:
                 kwargs["reply"] = reply_to
             if components is not None:
                 kwargs["components"] = components
-            await self.bot.rest.create_message(self.channel_id, **kwargs)
+            await self._sender("notice").create_message(self.channel_id, **kwargs)
         except Exception:
             log_exception(logger, "Failed to post notice message", level=logging.DEBUG)
 

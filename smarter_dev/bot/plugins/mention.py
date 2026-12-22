@@ -23,6 +23,7 @@ import hikari
 import lightbulb
 from redis.exceptions import RedisError
 
+from smarter_dev.bot.chat_sender import chat_rest
 from smarter_dev.bot.forum_posts import effective_settings
 from smarter_dev.bot.forum_posts import forum_parents
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
@@ -106,7 +107,7 @@ async def _reject_when_over_limit(bot: Any, event: hikari.MessageCreateEvent) ->
             user_id, status, datetime.now(UTC).timestamp()
         )
         try:
-            await bot.rest.create_message(
+            await chat_rest(bot, event.channel_id, "limit_notice").create_message(
                 event.channel_id,
                 notice,
                 reply=event.message,
@@ -144,7 +145,7 @@ async def _record_engaged_message(bot: Any, event: hikari.MessageCreateEvent) ->
         return
     for warning in warnings or ():
         try:
-            await bot.rest.create_message(
+            await chat_rest(bot, event.channel_id, "usage_warning").create_message(
                 event.channel_id,
                 format_usage_warning_notice(
                     str(event.message.author.id), warning
@@ -287,7 +288,7 @@ async def _maybe_send_opted_out_notice(bot: Any, event: hikari.MessageCreateEven
         return
     _opted_out_notice_at[author_id] = now
     try:
-        await bot.rest.create_message(
+        await chat_rest(bot, event.channel_id, "opted_out_notice").create_message(
             event.channel_id,
             OPTED_OUT_NOTICE,
             reply=event.message,
@@ -318,7 +319,7 @@ async def _activate_engine(registry: Any, event: hikari.MessageCreateEvent) -> N
     if not rate_limiter.check_token_limit():
         logger.warning("Rate limited — refusing activation in channel %s", event.channel_id)
         try:
-            await plugin.bot.rest.create_message(
+            await chat_rest(plugin.bot, event.channel_id, "capacity_notice").create_message(
                 event.channel_id,
                 "I'm at capacity right now — try me again in a few minutes.",
                 reply=event.message,
@@ -421,7 +422,7 @@ async def on_message_create(event: hikari.GuildMessageCreateEvent) -> None:
             set_channel_cooldown(event.channel_id)
             ack = random_stop_ack(had_engine)
             try:
-                await plugin.bot.rest.create_message(
+                await chat_rest(plugin.bot, event.channel_id, "stop_ack").create_message(
                     event.channel_id, ack, reply=event.message
                 )
             except Exception:

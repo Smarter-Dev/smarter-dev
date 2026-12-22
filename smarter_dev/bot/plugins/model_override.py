@@ -855,6 +855,7 @@ _FALLBACK_ENDED_MARKER_TTL_SECONDS = 86400
 
 async def handle_model_budget_fallback(
     event: hikari.InteractionCreateEvent,
+    app: Any | None = None,
 ) -> None:
     """Handle the "Answer with <fallback> instead" button on a budget-exhausted
     notice.
@@ -865,7 +866,11 @@ async def handle_model_budget_fallback(
     the channel's fallback active in Redis (both keys expire around the budget
     reset the button was minted with), update the notice to confirm and drop the
     button, and fire the channel's engine so pending conversation resumes.
+
+    ``app`` is the main bot when the press arrived on Qubit's connection,
+    whose own app holds no services.
     """
+    app = event.app if app is None else app
     interaction = event.interaction
     if not isinstance(interaction, hikari.ComponentInteraction):
         return
@@ -888,7 +893,7 @@ async def handle_model_budget_fallback(
     guild_id = str(interaction.guild_id)
     channel_id = str(interaction.channel_id)
 
-    override = await _load_current_override(event.app, guild_id, channel_id)
+    override = await _load_current_override(app, guild_id, channel_id)
     if override is None or override.fallback_model_key is None:
         await interaction.create_initial_response(
             hikari.ResponseType.MESSAGE_CREATE,
@@ -906,7 +911,7 @@ async def handle_model_budget_fallback(
         )
         return
 
-    redis = _budget_redis(event.app)
+    redis = _budget_redis(app)
     if redis is None:
         await interaction.create_initial_response(
             hikari.ResponseType.MESSAGE_CREATE,
