@@ -120,6 +120,14 @@ class Me(BaseModel):
 
     user_id: str
     username: str
+    # Its other Discord account, when Qubit is configured.
+    other_user_id: str | None = None
+    other_username: str | None = None
+
+    def is_me(self, user_id: str | None) -> bool:
+        return user_id == self.user_id or (
+            self.other_user_id is not None and user_id == self.other_user_id
+        )
 
 
 class MemoryNote(BaseModel):

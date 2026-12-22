@@ -34,6 +34,7 @@ from pydantic_ai.messages import UserPromptPart
 from pydantic_ai.models import Model
 
 from smarter_dev.bot.agents.response_fitting import SUMMARIZE_THRESHOLD
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.bot.privacy.attribution import ATTRIBUTION_MARK
 from smarter_dev.bot.privacy.attribution import MEMORY_NOTE_PREFIX
 from smarter_dev.bot.privacy.attribution import proactive_history_attributed
@@ -323,9 +324,11 @@ def build_agent_system_prompt(
     guild_name: str,
     response_policy: str | None = None,
 ) -> str:
+    identity = identities_for(bot_user_id).for_prompt(bot_display_name)
     return AGENT_SYSTEM_PROMPT.format(
-        bot_display_name=bot_display_name,
-        bot_user_id=bot_user_id,
+        bot_display_name=identity.name,
+        bot_user_id=identity.user_id,
+        identity_note=identity.note,
         channel_name=channel_name,
         guild_name=guild_name,
         max_sends=MAX_SENDS_PER_WAKE,
@@ -343,9 +346,11 @@ GUILD_AGENT_SYSTEM_PROMPT = (
 def build_guild_agent_system_prompt(
     *, bot_display_name: str, bot_user_id: str, guild_name: str
 ) -> str:
+    identity = identities_for(bot_user_id).for_prompt(bot_display_name)
     return GUILD_AGENT_SYSTEM_PROMPT.format(
-        bot_display_name=bot_display_name,
-        bot_user_id=bot_user_id,
+        bot_display_name=identity.name,
+        bot_user_id=identity.user_id,
+        identity_note=identity.note,
         guild_name=guild_name,
         max_sends=MAX_SENDS_PER_WAKE,
         response_policy=OPERATING_POLICY_BRIEF,

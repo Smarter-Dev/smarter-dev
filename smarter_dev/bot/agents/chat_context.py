@@ -39,6 +39,7 @@ from smarter_dev.bot.agents.chat_models import (
     MessageAttachment,
 )
 from smarter_dev.bot.privacy.addressed import addressed_to_bot
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.bot.privacy.addressed import mentions_bot as message_mentions_bot
 from smarter_dev.bot.privacy.addressed import replies_to_bot
 from smarter_dev.bot.privacy.blocked_users import get_blocked_users
@@ -212,6 +213,7 @@ async def _convert(
 ) -> tuple[list[Message], list[Author], ChannelInfo, Me]:
     bot_user = bot.get_me()
     bot_user_id = bot_user.id if bot_user else None
+    identities = identities_for(bot_user_id)
 
     blocked = get_blocked_users()
     window_ids = {msg.id for msg in raw_messages}
@@ -231,7 +233,7 @@ async def _convert(
             continue
         visible_messages.append(msg)
         body = msg.content or ""
-        if bot_user_id is not None and msg.author.id == bot_user_id and not body.strip():
+        if identities.is_me(msg.author.id) and not body.strip():
             continue
         # Redact before resolution, which would turn the id into a name.
         resolved_body = await resolve_mentions(
@@ -258,7 +260,7 @@ async def _convert(
             for reaction in (msg.reactions or [])
         ]
         mentions_bot = message_mentions_bot(msg, bot_user_id)
-        is_self = bot_user_id is not None and msg.author.id == bot_user_id
+        is_self = identities.is_me(msg.author.id)
         messages.append(
             Message(
                 message_id=str(msg.id),
@@ -282,9 +284,12 @@ async def _convert(
     authors = await _build_authors(bot, guild_id, visible_messages)
     channel = await _build_channel_info(bot, channel_id)
 
+    identity = identities.for_prompt(bot_user.username if bot_user else "bot")
     me = Me(
-        user_id=str(bot_user.id) if bot_user else "",
-        username=bot_user.username if bot_user else "bot",
+        user_id=identity.user_id,
+        username=identity.name,
+        other_user_id=identity.other_user_id,
+        other_username=identity.other_name,
     )
     return messages, authors, channel, me
 

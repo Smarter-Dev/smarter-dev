@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import field
 
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.bot.privacy.gate import checked_ledgered_text
 from smarter_dev.bot.proactive.agent import AgentDeps
 from smarter_dev.bot.proactive.agent import KimiAgentRunner
@@ -43,16 +44,21 @@ def bot_directed_message_ids(
 
     These wake the agent deterministically — no LLM judgment involved.
     """
+    identities = identities_for(bot_user_id)
     directed = []
     for message in new_messages:
-        if bot_user_id in message.mention_user_ids:
+        if identities.mention_counts(
+            message.mention_user_ids, message.id, message.content
+        ):
             directed.append(message.id)
             continue
         if message.reply_to_id is not None:
             target = env.lookup(message.reply_to_id)
-            # Our own id only: a reply to some other bot in the channel is
+            # Our own ids only: a reply to some other bot in the channel is
             # not someone engaging us.
-            if target is not None and target.author_id == bot_user_id:
+            if target is not None and identities.reply_counts(
+                target.author_id, target.id
+            ):
                 directed.append(message.id)
     return directed
 
@@ -65,9 +71,12 @@ def engagement_notifications(
     channel_name: str = "",
 ) -> list[Notification]:
     """Waking notifications for messages that engage the bot directly."""
+    identities = identities_for(bot_user_id)
     produced = []
     for message in new_messages:
-        if bot_user_id in message.mention_user_ids:
+        if identities.mention_counts(
+            message.mention_user_ids, message.id, message.content
+        ):
             produced.append(
                 mention_notification(
                     message,
@@ -78,9 +87,11 @@ def engagement_notifications(
             continue
         if message.reply_to_id is not None:
             target = env.lookup(message.reply_to_id)
-            # Our own id only: a reply to some other bot in the channel is
+            # Our own ids only: a reply to some other bot in the channel is
             # not someone engaging us.
-            if target is not None and target.author_id == bot_user_id:
+            if target is not None and identities.reply_counts(
+                target.author_id, target.id
+            ):
                 produced.append(
                     reply_notification(
                         message,

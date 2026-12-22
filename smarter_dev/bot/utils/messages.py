@@ -17,6 +17,7 @@ import hikari
 
 from smarter_dev.bot.agents.models import DiscordMessage
 from smarter_dev.bot.cache import bot_cache
+from smarter_dev.bot.privacy.addressed import identities_for
 
 logger = logging.getLogger(__name__)
 
@@ -423,7 +424,7 @@ class ConversationContextBuilder:
     def _is_bot_tool_usage_message(self, message: hikari.Message) -> bool:
         """Report whether the bot itself sent this message as a '-#' tool usage note."""
         return (
-            message.author.id == self.bot.get_me().id
+            identities_for(self.bot.get_me().id).is_me(message.author.id)
             and bool(message.content)
             and message.content.startswith("-#")
         )
@@ -816,7 +817,14 @@ class ConversationContextBuilder:
         """Build bot's own information."""
         bot_user = self.bot.get_me()
 
-        return {
-            "bot_name": bot_user.display_name if bot_user else "Bot",
-            "bot_id": str(bot_user.id) if bot_user else None
-        }
+        identity = identities_for(bot_user.id if bot_user else None).for_prompt(
+            bot_user.display_name if bot_user else "Bot"
+        )
+        info = {"bot_name": identity.name, "bot_id": identity.user_id or None}
+        if identity.other_user_id is not None:
+            # The help prompt finds its own messages by me.bot_id.
+            info["also_you"] = {
+                "bot_name": identity.other_name,
+                "bot_id": identity.other_user_id,
+            }
+        return info

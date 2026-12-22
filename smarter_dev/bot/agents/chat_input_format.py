@@ -298,7 +298,7 @@ def _render_message(msg: Message, *, me: Me, authors_by_id: dict[str, Author]) -
     ``[BLOCKED BY USER]`` here and nowhere else."""
     if msg.blocked:
         return BLOCKED_PLACEHOLDER
-    is_self = msg.author_id == me.user_id
+    is_self = me.is_me(msg.author_id)
     attrs: dict[str, str | bool | None] = {
         "id": msg.message_id,
         "sent-utc": _format_utc(msg.sent_at),
@@ -318,7 +318,7 @@ def _render_message(msg: Message, *, me: Me, authors_by_id: dict[str, Author]) -
         attrs["reply-to"] = msg.reply_to_message_id
     if msg.reply_to_is_self:
         attrs["reply-to-self"] = True
-    elif msg.reply_to_author_id and msg.reply_to_author_id != me.user_id:
+    elif msg.reply_to_author_id and not me.is_me(msg.reply_to_author_id):
         attrs["reply-to-user-id"] = msg.reply_to_author_id
         target = authors_by_id.get(msg.reply_to_author_id)
         if target is not None:
@@ -544,7 +544,11 @@ def _render_metadata(
     guild_events_window: str = EVENT_WINDOW_FULL,
 ) -> str:
     chunks: list[str] = []
-    chunks.append(_empty_tag("me", {"user-id": me.user_id, "username": me.username}))
+    me_attrs = {"user-id": me.user_id, "username": me.username}
+    if me.other_user_id is not None:
+        me_attrs["also-you-user-id"] = me.other_user_id
+        me_attrs["also-you-username"] = me.other_username
+    chunks.append(_empty_tag("me", me_attrs))
     chunks.append(
         _empty_tag(
             "channel",

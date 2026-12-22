@@ -53,6 +53,7 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.messages import UserPromptPart
 
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.bot.privacy.attribution import MEMORY_NOTE_PREFIX
 from smarter_dev.bot.proactive.channel_labels import WATCH_INSTRUCTIONS_TITLE
 from smarter_dev.bot.proactive.environment import ChannelEnvironment
@@ -406,7 +407,9 @@ def _confirmed(
     if not message.addressed_to_bot:
         return False
     if saved.kind == "mention":
-        return bot_user_id in message.mention_user_ids
+        return identities_for(bot_user_id).mention_counts(
+            message.mention_user_ids, message.id, message.content
+        )
     if message.reply_to_id is None:
         return False
     return not saved.target_id or message.reply_to_id == saved.target_id

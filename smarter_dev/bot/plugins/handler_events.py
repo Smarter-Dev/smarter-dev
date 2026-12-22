@@ -25,6 +25,7 @@ from typing import Any
 import hikari
 import lightbulb
 
+from smarter_dev.bot.privacy.addressed import identities_for
 from smarter_dev.shared.config import get_settings
 from smarter_dev.web.handler_caps import GUILD_MEMBER_EVENTS_PER_MIN, WINDOW_SECONDS
 from smarter_dev.shared.exception_logging import log_exception
@@ -897,12 +898,18 @@ async def start_rules_acceptance_replay(_: hikari.StartedEvent) -> None:
     asyncio.create_task(replay_startup_rules_acceptances(plugin.bot))
 
 
+def _is_own_id(me: Any, user_id: Any) -> bool:
+    """Whether this is the bot itself, as the existing bot or as Qubit."""
+    return identities_for(me.id if me is not None else None).is_me(user_id)
+
+
 async def dispatch_message(bot: Any, event: Any) -> None:
     msg = event.message
     me = bot.get_me()
-    # Structural anti-loop invariant: the smarter-dev bot's OWN messages never
-    # fire a handler (post -> fire -> post -> ...), dropped before any opt-in.
-    if me is not None and msg.author.id == me.id:
+    # Structural anti-loop invariant: the smarter-dev bot's OWN messages, under
+    # either of its identities, never fire a handler (post -> fire -> post ->
+    # ...), dropped before any opt-in.
+    if _is_own_id(me, msg.author.id):
         return
     # A non-human (bot/webhook) message fires only opted-in handlers. When
     # get_me() is None (pre-READY) the own-bot invariant can't be verified, so a
@@ -1010,6 +1017,10 @@ async def dispatch_thread_create(bot: Any, event: Any) -> None:
     if not getattr(event, "newly_created", True):
         return
     thread = event.thread
+    # A thread or forum post Qubit opened is one of its posts: it fires nothing.
+    # (The existing bot's threads do fire, as they always have.)
+    if identities_for(None).is_me(thread.owner_id):
+        return
     parent_channel = _get_guild_channel(bot, thread.parent_id)
     is_forum_post = _is_forum_channel(parent_channel)
     tag_ids = [str(t) for t in getattr(thread, "applied_tag_ids", None) or []]
@@ -1232,7 +1243,7 @@ async def on_dm_message(event: hikari.DMMessageCreateEvent) -> None:
 async def on_reaction(event: hikari.GuildReactionAddEvent) -> None:
     # Ignore the bot's own reactions — only user actions fire triggers.
     me = plugin.bot.get_me()
-    if me is not None and event.user_id == me.id:
+    if _is_own_id(me, event.user_id):
         return
     emoji = event.emoji_name or (str(event.emoji_id) if event.emoji_id else "")
     await _dispatch(

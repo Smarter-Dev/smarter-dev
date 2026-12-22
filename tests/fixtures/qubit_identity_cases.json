@@ -1,0 +1,1274 @@
+{
+  "ids": {
+    "existing_bot": "1100000000000000001",
+    "qubit": "1200000000000000002",
+    "other": "1000000000000000003",
+    "member": "1000000000000000004"
+  },
+  "settings": {
+    "unset": {
+      "qubit_user_id": "",
+      "qubit_switched_at": ""
+    },
+    "test channels": {
+      "qubit_user_id": "1200000000000000002",
+      "qubit_switched_at": ""
+    },
+    "switched": {
+      "qubit_user_id": "1200000000000000002",
+      "qubit_switched_at": "2026-12-28T18:00:00Z"
+    }
+  },
+  "cases": [
+    {
+      "name": "unset: plain message",
+      "settings": "unset",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: mention of the existing bot before the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: mention of the existing bot after the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: mention of Qubit before the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "<@1200000000000000002> words from kai",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: mention of Qubit after the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1200000000000000002> words from kai",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: mention of both after the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1100000000000000001> <@1200000000000000002> words from kai",
+        "mentions": [
+          "1100000000000000001",
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: mention of someone else",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1000000000000000003> words from kai",
+        "mentions": [
+          "1000000000000000003"
+        ],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: reply to the existing bot, both before the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587138055372800009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: reply after the cutoff to an old chat answer",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply after the cutoff to an old chat answer",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: reply to what the existing bot wrote after the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to what the existing bot wrote after the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: reply to Qubit before the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587138055372800009",
+          "author_id": "1200000000000000002"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: reply to Qubit after the cutoff",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1200000000000000002"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: reply to someone else",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1000000000000000003"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: reply whose author is unknown",
+      "settings": "unset",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": null
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "test channels: plain message",
+      "settings": "test channels",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "test channels: mention of the existing bot before the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: mention of the existing bot after the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: mention of Qubit before the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "<@1200000000000000002> words from kai",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: mention of Qubit after the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1200000000000000002> words from kai",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: mention of both after the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1100000000000000001> <@1200000000000000002> words from kai",
+        "mentions": [
+          "1100000000000000001",
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: mention of someone else",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1000000000000000003> words from kai",
+        "mentions": [
+          "1000000000000000003"
+        ],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "test channels: reply to the existing bot, both before the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587138055372800009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply after the cutoff to an old chat answer",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply after the cutoff to an old chat answer",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply to what the existing bot wrote after the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to what the existing bot wrote after the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply to Qubit before the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587138055372800009",
+          "author_id": "1200000000000000002"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply to Qubit after the cutoff",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1200000000000000002"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply to someone else",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1000000000000000003"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "test channels: reply whose author is unknown",
+      "settings": "test channels",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": null
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: plain message",
+      "settings": "switched",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: mention of the existing bot before the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: mention of the existing bot after the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: mention of Qubit before the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "<@1200000000000000002> words from kai",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: mention of Qubit after the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1200000000000000002> words from kai",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: mention of both after the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1100000000000000001> <@1200000000000000002> words from kai",
+        "mentions": [
+          "1100000000000000001",
+          "1200000000000000002"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: mention of someone else",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "<@1000000000000000003> words from kai",
+        "mentions": [
+          "1000000000000000003"
+        ],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: reply to the existing bot, both before the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587138055372800009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply after the cutoff to an old chat answer",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: pinging reply after the cutoff to an old chat answer",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to what the existing bot wrote after the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: pinging reply to what the existing bot wrote after the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: reply to Qubit before the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587153154867200001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587138055372800009",
+          "author_id": "1200000000000000002"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to Qubit after the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1200000000000000002"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to someone else",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": "1000000000000000003"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: reply whose author is unknown",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587153154867200009",
+          "author_id": null
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: mention one millisecond before the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587168254357405697",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: mention at the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587168254361600000",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": null
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to a message from one millisecond before the cutoff",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587168254357405705",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to a message from the cutoff itself",
+      "settings": "switched",
+      "message": {
+        "id": "1587183353856000001",
+        "text": "words from kai",
+        "mentions": [],
+        "reply": {
+          "id": "1587168254361600000",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "unset: reply to a late notice that also mentions the existing bot",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: the same with the old mention form",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@!1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: reply to a late notice that also mentions Qubit",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai <@1200000000000000002>",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to a late notice that also mentions Qubit",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai <@1200000000000000002>",
+        "mentions": [
+          "1100000000000000001",
+          "1200000000000000002"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: reply to someone else that mentions the existing bot",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1000000000000000003"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to a late notice with the mention only as code",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`<@1100000000000000001>` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to a late notice with the mention only in a code block",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "```\n<@1100000000000000001>\n``` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to a late notice with the mention escaped",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "\\<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to a late notice with code and a real mention",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`x` <@1100000000000000001> `y` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: pinging reply to an unknown author",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": null
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "unset: an id in the text that Discord did not take as a mention",
+      "settings": "unset",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`<@1100000000000000001>` words from kai",
+        "mentions": [],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "test channels: reply to a late notice that also mentions the existing bot",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: the same with the old mention form",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@!1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply to a late notice that also mentions Qubit",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai <@1200000000000000002>",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to a late notice that also mentions Qubit",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai <@1200000000000000002>",
+        "mentions": [
+          "1100000000000000001",
+          "1200000000000000002"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: reply to someone else that mentions the existing bot",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1000000000000000003"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to a late notice with the mention only as code",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`<@1100000000000000001>` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to a late notice with the mention only in a code block",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "```\n<@1100000000000000001>\n``` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to a late notice with the mention escaped",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "\\<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to a late notice with code and a real mention",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`x` <@1100000000000000001> `y` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: pinging reply to an unknown author",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": null
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "test channels: an id in the text that Discord did not take as a mention",
+      "settings": "test channels",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`<@1100000000000000001>` words from kai",
+        "mentions": [],
+        "reply": null
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: reply to a late notice that also mentions the existing bot",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: the same with the old mention form",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@!1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to a late notice that also mentions Qubit",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai <@1200000000000000002>",
+        "mentions": [
+          "1200000000000000002"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: pinging reply to a late notice that also mentions Qubit",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai <@1200000000000000002>",
+        "mentions": [
+          "1100000000000000001",
+          "1200000000000000002"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: reply to someone else that mentions the existing bot",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1000000000000000003"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: pinging reply to a late notice with the mention only as code",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`<@1100000000000000001>` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: pinging reply to a late notice with the mention only in a code block",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "```\n<@1100000000000000001>\n``` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: pinging reply to a late notice with the mention escaped",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "\\<@1100000000000000001> words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: pinging reply to a late notice with code and a real mention",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`x` <@1100000000000000001> `y` words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": "1100000000000000001"
+        }
+      },
+      "addressed": true
+    },
+    {
+      "name": "switched: pinging reply to an unknown author",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "words from kai",
+        "mentions": [
+          "1100000000000000001"
+        ],
+        "reply": {
+          "id": "1587183353856000009",
+          "author_id": null
+        }
+      },
+      "addressed": false
+    },
+    {
+      "name": "switched: an id in the text that Discord did not take as a mention",
+      "settings": "switched",
+      "message": {
+        "id": "1587198453350400001",
+        "text": "`<@1100000000000000001>` words from kai",
+        "mentions": [],
+        "reply": null
+      },
+      "addressed": false
+    }
+  ],
+  "prompt_identity": {
+    "unset": {
+      "name": "smarter-bot",
+      "user_id": "1100000000000000001",
+      "note": "",
+      "watcher_note": ""
+    },
+    "test channels": {
+      "name": "smarter-bot",
+      "user_id": "1100000000000000001",
+      "note": " You also post as Qubit, user id 1200000000000000002: `<@1200000000000000002>` addresses YOU too, and its messages are your own.",
+      "watcher_note": " The bot also posts as Qubit, user id 1200000000000000002: `<@1200000000000000002>` is a mention of the bot too, and its messages are the bot's own."
+    },
+    "switched": {
+      "name": "Qubit",
+      "user_id": "1200000000000000002",
+      "note": " Before 2026-12-28 18:00 UTC you chatted as smarter-bot, user id 1100000000000000001: its chat messages from before then are your own, and a reply to one of them is a reply to you. Since then it only runs the server (moderation, notices), and a reply to what it posts now is not for you. `<@1100000000000000001>` still addresses YOU, and you answer as Qubit.",
+      "watcher_note": " Before 2026-12-28 18:00 UTC the bot chatted as smarter-bot, user id 1100000000000000001: its chat messages from before then are the bot's own, and a reply to one of them is a reply to the bot. Since then it only runs the server (moderation, notices), and a reply to what it posts now is not for the bot. `<@1100000000000000001>` is still a mention of the bot."
+    }
+  }
+}
