@@ -17,6 +17,10 @@ from smarter_dev.web.privacy_gate import load_gate
 MAX_FILES = 200
 MAX_PATH = 200
 MAX_CONTENT = 20_000
+# Bidi_Control excludes formatting characters such as the emoji joiner.
+_BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
 UNAVAILABLE = "That path isn't available."
 
 
@@ -29,7 +33,8 @@ def normalize_path(path: str) -> str:
     if len(path) > MAX_PATH:
         raise InvalidFile(f"Paths are limited to {MAX_PATH} characters.")
     if any(part.strip() in {"", ".", ".."} for part in path.split("/")) or any(
-        unicodedata.category(c) in {"Cc", "Cs"} for c in path
+        unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} or c in _BIDI_CONTROLS
+        for c in path
     ):
         raise InvalidFile(
             "Use relative paths without empty, . or .. segments or control characters."
@@ -56,6 +61,15 @@ def validate_paths(paths: Iterable[str]) -> None:
             if path in files:
                 raise InvalidFile(UNAVAILABLE)
             directories.add(path)
+
+
+def hidden_lines(text: str, gate: OptOutGate, names: frozenset[str]) -> list[str]:
+    """Include line endings so rewrites must preserve the exact hidden lines."""
+    return [
+        line
+        for line in text.splitlines(keepends=True)
+        if gate.carries_blocked_member(line, names)
+    ]
 
 
 async def guild_files(session: AsyncSession, guild_id: str) -> list[ProactiveFile]:

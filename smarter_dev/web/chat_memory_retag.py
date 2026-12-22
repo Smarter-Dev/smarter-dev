@@ -55,6 +55,7 @@ from smarter_dev.web.models import ProactiveFile
 from smarter_dev.web.proactive_files import InvalidFile
 from smarter_dev.web.proactive_files import file_gate
 from smarter_dev.web.proactive_files import guild_files
+from smarter_dev.web.proactive_files import hidden_lines
 from smarter_dev.web.proactive_files import normalize_path
 from smarter_dev.web.proactive_files import validate_content
 from smarter_dev.web.proactive_files import validate_paths
@@ -149,9 +150,9 @@ async def _retag_files(
                     or gate.carries_blocked_member(path, names)
                 ):
                     return False
-                if content != row.content and gate.carries_blocked_member(
-                    content, names
-                ):
+                if content != row.content and hidden_lines(
+                    row.content, gate, names
+                ) != hidden_lines(content, gate, names):
                     return False
                 counts["files"] += path_count + content_count
                 changes[row.id] = (path, content)

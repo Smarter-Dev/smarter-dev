@@ -13,6 +13,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from smarter_dev.web.api_native import proactive_files as files
 from smarter_dev.web.chat_bot_purge import add_blocked_user
 
+TOO_LARGE = (
+    "That change can't be saved because the file would be too large. Use another file."
+)
 GUILD = "123456789012345678"
 ROOT = "/api/proactive-files/v1"
 PATH = f"{ROOT}/guilds/{GUILD}"
@@ -124,7 +127,7 @@ async def test_exact_replacement(client):
 
     assert "No match" in (await edit("c", "X")).text
     assert "Multiple" in (await edit("a", "X")).text
-    assert "20,000" in (await edit("a", "X" * 10000, True)).text
+    assert (await edit("a", "X" * 10000, True)).json()["detail"] == TOO_LARGE
     assert (await edit("a", "c", True)).is_success
     assert (await edit("c b", "done")).is_success
     assert (await client.post(PATH + "/open", json=path)).json()["content"] == "done c"
@@ -353,3 +356,45 @@ async def test_idless_tag_resolves_from_memory_blocks(client, db_session):
             PATH + "/create", json={"path": "<:KAI>/file", "content": "text"}
         )
     ).status_code == 409
+
+
+async def test_paths_reject_separators_and_bidi_controls_but_allow_emoji_joiners(
+    client,
+):
+    disallowed = [
+        0x2028,
+        0x2029,
+        0x061C,
+        0x200E,
+        0x200F,
+        *range(0x202A, 0x202F),
+        *range(0x2066, 0x206A),
+    ]
+    for code in disallowed:
+        body = {"path": f"before{chr(code)}after", "content": ""}
+        assert (await client.post(PATH + "/create", json=body)).status_code == 400
+    joined = "team/👩\u200d💻"
+    assert (
+        await client.post(PATH + "/create", json={"path": joined, "content": ""})
+    ).is_success
+    rename = {"path": joined, "new_path": "team/a\u202eb"}
+    assert (await client.post(PATH + "/rename", json=rename)).status_code == 400
+    assert (await client.post(PATH + "/open", json={"path": joined})).is_success
+
+
+async def test_edit_size_refusal_does_not_disclose_filtered_characters(
+    client, db_session
+):
+    member = "123456789101112131"
+    visible = "edit" + "a" * 9000
+    protected = f"<{member}:kai>".ljust(10995) + "\n"
+    body = {"path": "ops", "content": protected + visible}
+    assert (await client.post(PATH + "/create", json=body)).is_success
+    await add_blocked_user(db_session, member)
+    await db_session.commit()
+    listing = (await client.post(PATH + "/list", json={})).json()
+    assert listing["entries"][0]["size"] == len(visible)
+    edit = {"path": "ops", "old_text": "edit", "new_text": "b" * 500}
+    response = await client.post(PATH + "/edit", json=edit)
+    assert response.status_code == 400 and response.json()["detail"] == TOO_LARGE
+    assert (await files.guild_files(db_session, GUILD))[0].content == body["content"]

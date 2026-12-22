@@ -22,13 +22,18 @@ All successes return HTTP 200. Mutations return `{"ok":true}`.
 
 Paths use Unicode NFC, are case sensitive and relative, and contain at most
 200 characters. Slash separates components. Empty, whitespace-only, dot and
-dot-dot components and control characters are invalid. Only list accepts an
+dot-dot components and control characters are invalid. Paths also exclude
+Unicode line and paragraph separators (Zl and Zp) and bidirectional controls
+(U+061C, U+200E–U+200F, U+202A–U+202E and U+2066–U+2069). Emoji sequences
+with a zero-width joiner (U+200D) remain valid. Only list accepts an
 optional trailing slash. Directories exist exactly while a file has that prefix.
 A path cannot be both a file and directory. The guild memory transaction lock
 serializes writes against current rows, including purge and retag. A file starts
 at revision 1. Each edit or move advances its revision and update time.
 Every file counts toward the 200 per guild. Contents may have up to 20,000
 characters including line endings. PostgreSQL text excludes NUL.
+An oversized edit returns HTTP 400 with the same message for every file,
+`That change can't be saved because the file would be too large. Use another file.`
 
 ## Visibility and refusals
 

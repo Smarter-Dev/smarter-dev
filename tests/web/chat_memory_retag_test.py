@@ -315,3 +315,79 @@ async def test_retag_overflow_leaves_whole_guild_unchanged(db_session, column):
     assert (await db_session.get(ChatAgentMemoryNote, note_id)).content.startswith(
         "nia (id"
     )
+
+
+@pytest.mark.parametrize("admin", [True, False])
+async def test_retag_preserves_preexisting_opt_out_line(db_session, admin):
+    from smarter_dev.web.chat_bot_purge import add_blocked_user
+    from smarter_dev.web.chat_memory_retag import tag_name_in_blocks
+    from smarter_dev.web.models import ProactiveFile
+
+    original = "Rio runs CI" if admin else f"Rio (id {KAI}) runs CI"
+    await _seed(db_session, behavior=original)
+    protected = f"<{NIA}:nia> maintains the runner  \r\n"
+    row = ProactiveFile(guild_id=_GUILD, path="ops", content=protected + original)
+    db_session.add(row)
+    await db_session.commit()
+    await add_blocked_user(db_session, NIA)
+    await db_session.commit()
+
+    if admin:
+        result = await tag_name_in_blocks(db_session, _GUILD, "Rio", KAI)
+    else:
+        result = await apply_guild(db_session, _GUILD)
+    assert not result.file_refused
+    await db_session.refresh(row)
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert memory.behavior == f"<{KAI}:Rio> runs CI"
+    assert row.content == protected + memory.behavior
+    assert row.revision == 2
+
+
+async def test_retag_rejects_new_opt_out_hit_and_rolls_back(db_session):
+    from smarter_dev.web.chat_bot_purge import add_blocked_user
+    from smarter_dev.web.chat_memory_retag import tag_name_in_blocks
+    from smarter_dev.web.models import ProactiveFile
+
+    await _seed(db_session, behavior="Rio runs CI")
+    text = f"<{NIA}:nia> maintains the runner\nRio runs CI"
+    row = ProactiveFile(guild_id=_GUILD, path="ops", content=text)
+    db_session.add(row)
+    await add_blocked_user(db_session, NIA)
+    await add_blocked_user(db_session, KAI)
+    await db_session.commit()
+
+    result = await tag_name_in_blocks(db_session, _GUILD, "Rio", KAI)
+    assert result.file_refused
+    await db_session.refresh(row)
+    assert row.content == text and row.revision == 1
+    assert (await get_guild_memory_blob(db_session, _GUILD)).behavior == "Rio runs CI"
+
+
+@pytest.mark.parametrize("apply", [True, False])
+async def test_retag_script_logs_only_guild_and_exception_type(
+    db_session, monkeypatch, caplog, apply
+):
+    from sqlalchemy.exc import StatementError
+
+    await _seed(db_session)
+    script = _script()
+
+    @asynccontextmanager
+    async def factory():
+        yield db_session
+
+    async def fail(*args):
+        raise StatementError(
+            "private text", "private query", {"path": "private path"}, None
+        )
+
+    monkeypatch.setattr(script, "get_db_session_context", factory)
+    monkeypatch.setattr(script, "apply_guild" if apply else "plan_guild", fail)
+    with caplog.at_level(logging.ERROR, logger=script.logger.name):
+        assert await script.main(["--apply"] if apply else []) == 1
+    records = [r for r in caplog.records if r.name == script.logger.name]
+    assert [r.getMessage() for r in records] == [
+        f"guild {_GUILD}: retag failed (StatementError)"
+    ]
+    assert records[0].exc_info is None and "private" not in caplog.text

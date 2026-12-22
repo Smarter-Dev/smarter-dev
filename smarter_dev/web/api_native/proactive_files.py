@@ -28,6 +28,7 @@ from smarter_dev.web.proactive_files import UNAVAILABLE
 from smarter_dev.web.proactive_files import InvalidFile
 from smarter_dev.web.proactive_files import file_gate
 from smarter_dev.web.proactive_files import guild_files
+from smarter_dev.web.proactive_files import hidden_lines
 from smarter_dev.web.proactive_files import normalize_path
 from smarter_dev.web.proactive_files import validate_content
 from smarter_dev.web.proactive_files import validate_paths
@@ -119,7 +120,10 @@ class Files:
             len(row.content) + count * (len(data.new_text) - len(data.old_text))
             > MAX_CONTENT
         ):
-            raise plain_error(400, "File contents are limited to 20,000 characters.")
+            raise plain_error(
+                400,
+                "That change can't be saved because the file would be too large. Use another file.",
+            )
         pieces = []
         for hidden, text in runs:
             if not hidden:
@@ -131,8 +135,8 @@ class Files:
         check_size(result)
         # Re-split the WHOLE result. In particular, deleting a newline must
         # never append visible prose to a protected line (including CRLF).
-        before = [line for line in lines if self.hidden(line)]
-        after = [line for line in result.splitlines(keepends=True) if self.hidden(line)]
+        before = hidden_lines(row.content, self.gate, self.names)
+        after = hidden_lines(result, self.gate, self.names)
         if before != after:
             raise plain_error(403, "Cannot save this text.")
         return result

@@ -58,18 +58,23 @@ def report(plan: GuildRetag, *, applied: bool) -> None:
     )
 
 
-async def run(session_factory, *, apply: bool) -> list[GuildRetag]:
+async def run(session_factory, *, apply: bool) -> list[GuildRetag] | None:
     """Plan (or apply) every guild, one session each."""
     async with session_factory() as session:
         guilds = await guild_ids(session)
     plans = []
     for guild_id in guilds:
-        async with session_factory() as session:
-            if apply:
-                plan = await apply_guild(session, guild_id)
-            else:
-                plan = await plan_guild(session, guild_id)
-                await session.rollback()
+        try:
+            async with session_factory() as session:
+                if apply:
+                    plan = await apply_guild(session, guild_id)
+                else:
+                    plan = await plan_guild(session, guild_id)
+                    await session.rollback()
+        except Exception as error:
+            # A database exception may include file paths and bind parameters.
+            logger.error("guild %s: retag failed (%s)", guild_id, type(error).__name__)
+            return None
         report(plan, applied=apply)
         plans.append(plan)
     return plans
@@ -86,6 +91,8 @@ async def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--apply", action="store_true", help="write the rewrite")
     args = parser.parse_args(argv)
     plans = await run(get_db_session_context, apply=args.apply)
+    if plans is None:
+        return 1
     refused = [plan for plan in plans if plan.refused]
     logger.info(
         "%s %d guild(s): %d converted, %d refused",
@@ -100,6 +107,6 @@ async def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(asyncio.run(main()))
-    except Exception:
-        logger.exception("retag failed")
+    except Exception as error:
+        logger.error("retag failed (%s)", type(error).__name__)
         sys.exit(1)
