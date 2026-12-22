@@ -27,9 +27,11 @@ spec:
         matchLabels:
             app: smarter-dev-media
             tier: backend
-    # Two replicas: card painting is synchronous native work on Node's single
-    # thread, so a burst of cards must not stall a LaTeX render.
-    replicas: 2
+    # One replica, to save cluster memory. Card painting is synchronous native
+    # work on Node's single thread, so a burst of card images can delay a LaTeX
+    # render or audio conversion, and all three stop briefly if the pod
+    # restarts. Raise this back to 2 if that shows up.
+    replicas: 1
     template:
         metadata:
             labels:
