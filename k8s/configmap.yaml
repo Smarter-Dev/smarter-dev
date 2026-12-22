@@ -44,11 +44,11 @@ data:
   # The bot and proactive-agent both read these at startup.
   # QUBIT_USER_ID: recognise Qubit as the bot. Set it first and keep it.
   # QUBIT_TEST_CHANNEL_IDS: comma-separated channels where chat posts as Qubit.
-  # Now: the staff-only #bot-messaging.
+  # Now: #bot-chat, which is public.
   # QUBIT_SWITCHED_AT: chat posts as Qubit everywhere. ISO 8601 with a timezone;
   # replies to the existing bot's messages from after this time are not chat.
   QUBIT_USER_ID: "1584947190579732483"
-  QUBIT_TEST_CHANNEL_IDS: "1529245717678264320"
+  QUBIT_TEST_CHANNEL_IDS: "1527359346831396894"
   QUBIT_SWITCHED_AT: ""
 
   # Public pages keep their canonical, OG and policy links on the public host.
