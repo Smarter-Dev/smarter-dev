@@ -27,6 +27,7 @@ from smarter_dev.shared.member_tags import referenced_members
 from smarter_dev.shared.privacy_purge import SNOWFLAKE_PATTERN
 from smarter_dev.web.api_native.chat_memory import utc_day_start
 from smarter_dev.web.api_native.errors import BOT_API_EXCEPTION_HANDLERS
+from smarter_dev.web.api_native.errors import BotApiException
 from smarter_dev.web.api_native.errors import plain_error
 from smarter_dev.web.api_native.rate_limiting import MultiTierRateLimitMiddleware
 from smarter_dev.web.api_native.schemas import BaseAPIModel
@@ -45,6 +46,8 @@ from smarter_dev.web.models import ChatAgentMemoryNote
 from smarter_dev.web.models import ChatBotPurgeRequest
 from smarter_dev.web.privacy_gate import OptOutGate
 from smarter_dev.web.privacy_gate import load_gate
+from smarter_dev.web.public_files import PublicPath
+from smarter_dev.web.public_files import public_files
 
 SITE_CHANNEL_ID = "site"
 _MAX_GUILD_ID_CHARS = ChatAgentMemoryNote.__table__.c.guild_id.type.length
@@ -96,6 +99,30 @@ class SitePublicRead(BaseAPIModel):
     has_behavior: bool
     has_memory: bool
     has_facts: bool = False
+
+
+class SiteFileEntry(BaseAPIModel):
+    id: UUID
+    path: str
+    updated_at: datetime
+
+
+class SiteFileList(BaseAPIModel):
+    files: list[SiteFileEntry]
+
+
+class SiteFileRead(SiteFileEntry):
+    content: str | None
+
+
+def _file_entry(entry: PublicPath, viewer_ids: frozenset[str]) -> SiteFileEntry:
+    return SiteFileEntry(
+        id=entry.id,
+        path=entry.path.shown(viewer_ids),
+        updated_at=entry.updated_at.replace(tzinfo=UTC)
+        if entry.updated_at.tzinfo is None
+        else entry.updated_at,
+    )
 
 
 def _discord_id(value: str) -> str:
@@ -350,14 +377,18 @@ class SiteMemoryController(Controller):
         return await _public_memory(db_session, viewer_discord_ids, guild_id)
 
 
-async def _public_memory(
-    db_session: AsyncSession, viewer_discord_ids: str, guild_id: str | None = None
-) -> SitePublicRead:
-    viewer_ids = frozenset(
+def _viewer_ids(viewer_discord_ids: str) -> frozenset[str]:
+    return frozenset(
         _discord_id(value.strip())
         for value in viewer_discord_ids.split(",")
         if value.strip()
     )
+
+
+async def _public_memory(
+    db_session: AsyncSession, viewer_discord_ids: str, guild_id: str | None = None
+) -> SitePublicRead:
+    viewer_ids = _viewer_ids(viewer_discord_ids)
     memory = await public_guild_memory(db_session)
     if memory is None or (guild_id is not None and memory.guild_id != guild_id):
         raise plain_error(404, "Public memory not found")
@@ -368,6 +399,18 @@ async def _public_memory(
         last_dream_at=memory.last_dream_at,
         **{name: block.shown(viewer_ids) for name, block in blocks.items()},
         **{f"has_{name}": bool(block.masked) for name, block in blocks.items()},
+    )
+
+
+def _file_error(status: int = 404) -> BotApiException:
+    return BotApiException(
+        status,
+        {
+            "detail": "Public file not found"
+            if status == 404
+            else "Public files unavailable"
+        },
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -384,3 +427,48 @@ class SitePublicMemoryController(Controller):
         viewer_discord_ids: Annotated[str, Parameter(max_length=2300)] = "",
     ) -> SitePublicRead:
         return await _public_memory(db_session, viewer_discord_ids)
+
+    @get("/public/files", guards=[*SITE_API_GUARDS, Permission("site-memory")])
+    async def files(
+        self,
+        db_session: AsyncSession,
+        viewer_discord_ids: Annotated[str, Parameter(max_length=2300)] = "",
+    ) -> SiteFileList:
+        viewer_ids = _viewer_ids(viewer_discord_ids)
+        try:
+            files = await public_files(db_session)
+            if files is not None:
+                return SiteFileList(
+                    files=[
+                        _file_entry(entry, viewer_ids) for entry in files.paths.values()
+                    ]
+                )
+        except Exception:
+            # Never let a database, parser or validation traceback log file data.
+            raise _file_error(503) from None
+        raise _file_error()
+
+    @get(
+        "/public/files/{file_id:str}",
+        guards=[*SITE_API_GUARDS, Permission("site-memory")],
+    )
+    async def file(
+        self,
+        db_session: AsyncSession,
+        file_id: str,
+        viewer_discord_ids: Annotated[str, Parameter(max_length=2300)] = "",
+    ) -> SiteFileRead:
+        viewer_ids = _viewer_ids(viewer_discord_ids)
+        try:
+            files = await public_files(db_session)
+            if files is not None and (entry := files.paths.get(file_id)) is not None:
+                result = await files.read(db_session, entry)
+                if result is not None:
+                    entry, body = result
+                    return SiteFileRead(
+                        **_file_entry(entry, viewer_ids).model_dump(),
+                        content=None if body.problem else body.shown(viewer_ids),
+                    )
+        except Exception:
+            raise _file_error(503) from None
+        raise _file_error()

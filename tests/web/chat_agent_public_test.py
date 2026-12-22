@@ -57,13 +57,13 @@ from smarter_dev.web.chat_memory_dream import DreamOutcome
 from smarter_dev.web.chat_memory_dream import DreamOutput
 from smarter_dev.web.chat_memory_dream import IdentityUpdate
 from smarter_dev.web.chat_memory_dream import compose_blocks
-from tests.web._dream_night import dream_one_night
 from smarter_dev.web.crud import create_memory_note
 from smarter_dev.web.crud import get_guild_memory_blob
 from smarter_dev.web.crud import upsert_guild_memory_blob
 from smarter_dev.web.models import ChatAgentEngagement
 from smarter_dev.web.models import ChatAgentGuildMemory
 from smarter_dev.web.privacy_gate import load_gate
+from tests.web._dream_night import dream_one_night
 from tests.web.user_content_test import _user
 
 REPO = Path(__file__).resolve().parents[2]
@@ -201,6 +201,45 @@ async def test_the_longest_name_is_masked_first(db_session):
 
     assert block.masked == "a member and a member wrote it."
     assert block.names_masked == ("zech", "zech z")
+
+
+async def test_escaped_name_wins_over_shorter_literal_even_after_case_expansion(
+    db_session,
+):
+    names = frozenset({"cool", "cool_user", "strasse", r"blue\_sky"})
+    text = r"Straße, _Cool\_User_ and blue\_sky!"
+    block = await _block(db_session, text, names=names)
+    assert block.masked == "a member, _a member_ and a member!"
+    assert block.problem is None
+    assert chat_agent_public.names_in(text, names) == sorted(names)
+    assert (
+        public_text_problem(r"Cool\_User", frozenset({"cool_user"}))
+        == "it names a member"
+    )
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        ("İsmail", "ismail"),
+        ("ısmail", "ismail"),
+        ("Ali\u0307", "ali"),
+        ("Straße", "strasse"),
+        ("oﬃce", "office"),
+        ("ŉora", "ʼnora"),
+        ("ǰana", "j\u030cana"),
+    ],
+)
+def test_expanding_casefolds_preserve_original_spans(written, stored):
+    for name, text in [(stored, written), (written, stored)]:
+        known = frozenset({name.casefold()})
+        # The ß expansion cancels the contraction of a decomposed dotted i.
+        for path in (False, True):
+            raw = f"ß/{text}_notes.md"
+            assert list(chat_agent_public._name_matches(raw, known, path)) == [
+                (2, 2 + len(text), name.casefold())
+            ]
+        assert chat_agent_public.names_in(text, known) == sorted(known)
 
 
 async def test_a_name_inside_a_tag_is_masked_once(db_session):

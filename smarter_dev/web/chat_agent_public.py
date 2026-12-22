@@ -35,10 +35,14 @@ site account linked to Discord.
 from __future__ import annotations
 
 import re
+import string
 import time
 from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass
 from dataclasses import field
+from functools import lru_cache
+from heapq import merge
 from uuid import UUID
 
 from skrift.db.models.oauth_account import OAuthAccount
@@ -86,57 +90,148 @@ def member_names(*texts: str, usernames: Iterable[str] = ()) -> frozenset[str]:
     return frozenset(name for name in names if len(name) >= MIN_NAME_CHARS)
 
 
-def _whole_word(name: str) -> str:
-    """The pattern for ``name`` (casefolded) as a whole word: the one rule both
-    the masking and the check match names by."""
-    return rf"(?<!\w){re.escape(name)}(?!\w)"
+# Factor both boundary checks out of the name alternatives. In particular,
+# compiling a regex with 10,000 names can pause *all* threads during GC.
+_WORD_START = re.compile(r"(?<![^\W_])")
+_WORD_END = re.compile(r"(?![^\W_])")
+_MARKDOWN_ESCAPE = re.compile(r"\\([" + re.escape(string.punctuation) + "])")
+
+
+def _fold_name(text: str) -> str:
+    """Preserve the old case-insensitive match for I, i, İ and ı.
+
+    Casefolding İ produces i plus a combining dot, also used in stored names.
+    """
+    return text.casefold().replace("i\u0307", "i").replace("ı", "i")
+
+
+@lru_cache(maxsize=4)
+def _bare_names(
+    names: frozenset[str],
+) -> tuple[dict[str, list[int]], dict[str, list[str]]]:
+    """Candidate lengths at each initial, longest first. A lookup then costs
+    one set probe per distinct length, regardless of the guild's size."""
+    lengths: dict[str, set[int]] = {}
+    aliases: dict[str, list[str]] = {}
+    for name in names:
+        if name:
+            key = _fold_name(name)
+            lengths.setdefault(key[0], set()).add(len(key))
+            if key != name:
+                aliases.setdefault(key, []).append(name)
+    return {
+        char: sorted(sizes, reverse=True) for char, sizes in lengths.items()
+    }, aliases
+
+
+def _path_edges(text: str) -> set[int]:
+    """Keep the original case for camelCase and letter/digit boundaries."""
+    edges = {0, len(text)}
+    for i, (left, right) in enumerate(zip(text, text[1:]), 1):
+        if (
+            not left.isalnum()
+            or not right.isalnum()
+            or left.isdigit() != right.isdigit()
+            or (left.islower() and right.isupper())
+        ):
+            edges.add(i)
+    return edges
+
+
+def _matches(
+    text: str, names: frozenset[str], path: bool, *, unescape: bool = False
+) -> Iterator[tuple[int, int, str]]:
+    """All matches, including overlaps, longest first at each starting point."""
+    # Map folded boundaries back to the original so masking removes the
+    # whole Markdown escape and preserves adjacent text even when ß folds to ss.
+    offsets = None
+    folded = _fold_name(text)
+    # An expansion elsewhere can cancel the length change from i + dot.
+    if unescape or len(folded) != len(text) or "\u0307" in text:
+        skip = (
+            {m.start() for m in _MARKDOWN_ESCAPE.finditer(text)} if unescape else set()
+        )
+        offsets = {0: 0}
+        chars = []
+        size = 0
+        for i, char in enumerate(text):
+            if i in skip:
+                continue
+            if char == "\u0307" and i and text[i - 1].casefold().endswith("i"):
+                # Include the combining dot even when the name ends here.
+                offsets[size] = i + 1
+                continue
+            chars.append(_fold_name(char))
+            size += len(chars[-1])
+            offsets[size] = i + 1
+        folded = "".join(chars)
+    edges = _path_edges(text) if path else None
+    lengths, aliases = _bare_names(names)
+    for start, initial in enumerate(folded):
+        sizes = lengths.get(initial)
+        if not sizes:
+            continue
+        left = offsets.get(start) if offsets is not None else start
+        if left is None or not (
+            left in edges if edges is not None else _WORD_START.match(text, left)
+        ):
+            continue
+        for size in sizes:
+            end = start + size
+            if end > len(folded):
+                continue
+            name = folded[start:end]
+            if name not in names and name not in aliases:
+                continue
+            right = offsets.get(end) if offsets is not None else end
+            if right is not None and (
+                right in edges if edges is not None else _WORD_END.match(text, right)
+            ):
+                if name in names:
+                    yield left, right, name
+                for alias in aliases.get(name, ()):
+                    yield left, right, alias
+
+
+def _name_matches(
+    text: str, names: frozenset[str], path: bool = False
+) -> Iterator[tuple[int, int, str]]:
+    if not names:
+        return
+    matches = _matches(text, names, path)
+    if _MARKDOWN_ESCAPE.search(text):
+        # Keep literal backslash names as well as Markdown-escaped names.
+        matches = merge(
+            matches,
+            _matches(text, names, path, unescape=True),
+            key=lambda match: (match[0], -match[1]),
+        )
+    yield from matches
 
 
 def names_in(text: str, names: frozenset[str]) -> list[str]:
-    """Which of ``names`` ``text`` carries as a whole word, sorted."""
-    folded = text.casefold()
-    return sorted(name for name in names if re.search(_whole_word(name), folded))
+    """Which of the names the text carries as a whole word, sorted."""
+    return sorted({name for _, _, name in _name_matches(text, names)})
 
 
-def _names_someone(text: str, names: frozenset[str]) -> bool:
-    folded = text.casefold()
-    return any(re.search(_whole_word(name), folded) for name in names)
-
-
-def _bare_names(names: frozenset[str]) -> re.Pattern[str] | None:
-    """Any of ``names`` as a whole word, longest first, so a longer name that
-    holds a shorter one is masked whole."""
-    if not names:
-        return None
-    ordered = sorted(names, key=lambda name: (-len(name), name))
-    return re.compile("|".join(_whole_word(name) for name in ordered))
+def names_someone(text: str, names: frozenset[str], *, path: bool = False) -> bool:
+    return next(_name_matches(text, names, path), None) is not None
 
 
 def _mask_bare_names(
-    text: str, pattern: re.Pattern[str]
+    text: str, names: frozenset[str], path: bool
 ) -> tuple[list[str | MemberRef], set[str]]:
-    """``text`` with every whole-word name ``pattern`` matches as an id-less
-    reference, and the names it masked, casefolded.
-
-    Matched on the casefolded text, as :func:`names_in` is. Casefolding a
-    character never shortens it, so the same length means the positions line
-    up with ``text``; otherwise (an "ß" folding to "ss") it falls back to a
-    case-insensitive match on ``text``, and the check is the backstop.
-    """
-    folded = text.casefold()
-    if len(folded) == len(text):
-        matches = list(pattern.finditer(folded))
-    else:
-        matches = list(re.compile(pattern.pattern, re.IGNORECASE).finditer(text))
     parts: list[str | MemberRef] = []
     masked: set[str] = set()
     last = 0
-    for match in matches:
-        if match.start() > last:
-            parts.append(text[last : match.start()])
+    for start, end, name in _name_matches(text, names, path):
+        if start < last:
+            continue
+        if start > last:
+            parts.append(text[last:start])
         parts.append(MemberRef(None, None))
-        masked.add(match[0].casefold())
-        last = match.end()
+        masked.add(name)
+        last = end
     if last < len(text):
         parts.append(text[last:])
     return parts, masked
@@ -150,7 +245,7 @@ def public_text_problem(text: str, names: frozenset[str]) -> str | None:
         return "it carries a mention"
     if _HTML_TAG.search(text):
         return "it carries raw HTML"
-    if _names_someone(text, names):
+    if names_someone(text, names):
         return "it names a member"
     return None
 
@@ -199,7 +294,7 @@ async def known_member_names(
 # Moderation sources whose moderator is a person, not the bot's own account.
 _HUMAN_MODERATION_SOURCES = ("manual", "audit_log")
 # What the masked text itself says for a person: never a name to look for in it.
-_PLACEHOLDER_WORDS = frozenset(
+PLACEHOLDER_WORDS = frozenset(
     {MEMBER_PLACEHOLDER, MEMBER_PLACEHOLDER.split()[-1], VIEWER_PLACEHOLDER}
 )
 
@@ -281,7 +376,7 @@ async def page_member_names(
             *await recorded_member_names(session, guild_id),
         ]
     )
-    return frozenset((known | wider) - _PLACEHOLDER_WORDS)
+    return frozenset((known | wider) - PLACEHOLDER_WORDS)
 
 
 async def public_guild_memory(session: AsyncSession) -> ChatAgentGuildMemory | None:
@@ -289,6 +384,7 @@ async def public_guild_memory(session: AsyncSession) -> ChatAgentGuildMemory | N
     result = await session.execute(
         select(ChatAgentGuildMemory)
         .where(ChatAgentGuildMemory.public_page_enabled.is_(True))
+        .execution_options(populate_existing=True)
         .order_by(ChatAgentGuildMemory.guild_id)
         .limit(1)
     )
@@ -365,20 +461,24 @@ def public_block(
     names: frozenset[str],
     gate: OptOutGate,
     blocked_names: frozenset[str] = frozenset(),
+    *,
+    path: bool = False,
 ) -> PublicBlock:
     """``text`` checked for the page: opted-out lines out, people masked,
     tagged or bare."""
     text = (text or "").strip()
     lines = text.splitlines()
     kept = [
-        line for line in lines if not gate.carries_blocked_member(line, blocked_names)
+        line
+        for line in lines
+        if not gate.carries_blocked_member(line, blocked_names)
+        and not names_someone(line, blocked_names, path=path)
     ]
-    pattern = _bare_names(names)
     parts: list[str | MemberRef] = []
     names_masked: set[str] = set()
     for part in split_members("\n".join(kept)):
-        if isinstance(part, str) and pattern is not None:
-            plain, found = _mask_bare_names(part, pattern)
+        if isinstance(part, str) and names:
+            plain, found = _mask_bare_names(part, names, path)
             parts.extend(plain)
             names_masked |= found
         else:

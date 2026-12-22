@@ -38,6 +38,42 @@ digits. Times are ISO 8601, in UTC.
 
 `GET /api/site/memory/public?viewer_discord_ids=…` returns the same public response without a guild ID in the path: `guild_id` identifies the enabled guild, or the endpoint returns 404 `Public memory not found` when none is public; authentication, rate limiting, masking, and cache headers are unchanged.
 
+### Public agent files
+
+Both reads take the same optional `viewer_discord_ids` and require the same
+`site-memory` service key as public memory. Both are private, no-store.
+Never log paths or contents, including in exceptions or page titles.
+
+- `GET /api/site/memory/public/files` returns `{files: [{id, path, updated_at}]}`.
+  Only visible files appear. Build folders from slash-separated labels. Use
+  the random row UUID as the link and identity even when labels coincide.
+- `GET /api/site/memory/public/files/{id}` returns `{id, path, updated_at, content}`.
+  The ID survives a rename. Unknown, hidden and other-guild files all return
+  the same 404. Both reads return 404 when no guild is public.
+- Paths and bodies are checked independently with the public block rules.
+  A path naming an opted-out member or failing the check hides the entire file.
+  Opted-out lines disappear before checking the body. An empty result is
+  `""`, and a failed check is `null`. Neither response carries sizes or counts.
+
+Bare names match across Markdown escapes such as `cool\_user`. Underscores
+separate words. In paths, a letter next to a digit or a lowercase letter
+followed by an uppercase one also separates words. For example, `quillNotes`
+matches `quill`, while `quillnotes` does not.
+
+The process caches the checked directory, name sets and up to eight checked
+bodies for at most 300 seconds.
+Every request checks the public guild, its four memory texts, the block-list
+revision and all file IDs and revisions. Edits, moves, retags and purge rewrites
+advance revisions. A cold read scans all files for names off the event loop,
+then verifies the snapshot before publishing it. Concurrent readers share the
+refresh. On a body cache miss, the server reads just that file and verifies
+the state again after checking it. A change to the chosen file or disabling
+the page returns 404. Other changes get one retry with fresh masking, then
+503 if the state keeps changing. Linked names are restored per request.
+Other changes to historical names can take up to 300 seconds to appear.
+
+### Member notes
+
 `limit` is 1–100. `next_before` is an opaque cursor; pass it unchanged as
 `before` for the next page, and stop at null. Ordering is `(created_at, id)`
 descending, so tied timestamps neither skip nor repeat notes. Cursors still
