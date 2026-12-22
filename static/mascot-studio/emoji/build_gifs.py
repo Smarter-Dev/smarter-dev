@@ -7,7 +7,7 @@
     uv run --script emoji/build_gifs.py RAW_DIR OUT_DIR [name ...]
 
 One square crop and one palette per loop keep the framing and colors steady.
-Every frame is stored whole with "restore to background", so nothing trails.
+Every frame uses "restore to background", so nothing trails.
 """
 import json
 import sys
@@ -19,7 +19,7 @@ from PIL import Image
 
 SIZE, MARGIN, COLORS = 128, 1, 127
 LINEAR = ((np.arange(256) / 255.0) ** 2.2).astype(np.float32)
-ALL = ["wave", "happy", "excited", "playful", "working", "sad"]
+ALL = ["wave", "happy", "excited", "playful", "working", "sad", "fly"]
 
 
 def crop_square(name, masks):

@@ -6,7 +6,7 @@
 
     uv run --script emoji/preview.py GIF_DIR OUT_DIR
 
-Writes preview.png (six emoji, three sizes, both themes) and filmstrip.png
+Writes preview.png (every emoji, three sizes, both themes) and filmstrip.png
 (evenly spaced frames plus the loop point). Exits non-zero on any failure.
 """
 import struct
@@ -17,9 +17,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 LIMIT = 256 * 1024
-NAMES = ["wave", "happy", "excited", "playful", "working", "sad"]
+NAMES = ["wave", "happy", "excited", "playful", "working", "sad", "fly"]
 THEMES = {"dark": "#1a1a1e", "light": "#ffffff"}
-KEY_FRAME = {"wave": 0.12, "happy": 0.25, "excited": 0.42, "playful": 0.45, "working": 0.3, "sad": 0.45}
+KEY_FRAME = {"wave": 0.12, "happy": 0.25, "excited": 0.42, "playful": 0.45, "working": 0.3, "sad": 0.45, "fly": 0.1}
 
 
 def blocks(data):
@@ -63,7 +63,8 @@ def check(path):
     rgb = np.stack([np.asarray(f)[..., :3] for f in frames]).astype(int)
     border = np.concatenate([alpha[:, 0], alpha[:, -1], alpha[:, :, 0], alpha[:, :, -1]], axis=1)
     both = (alpha == 255) & (np.roll(alpha, -1, 0) == 255)
-    step = [np.abs(np.roll(rgb, -1, 0)[i] - rgb[i])[both[i]].mean() for i in range(len(frames))]
+    # Frames that share no pixels (Qubit gone, then back) have no color step.
+    step = [np.abs(np.roll(rgb, -1, 0)[i] - rgb[i])[both[i]].mean() if both[i].any() else 0.0 for i in range(len(frames))]
     delays = {r[0] for r in raw}
     tests = {
         "128x128": all(f.size == (128, 128) for f in frames),
@@ -96,7 +97,7 @@ def main(source, out):
         good &= ok
 
     column, half = 152, 262
-    sheet = Image.new("RGB", (column * 6 + 16, half * 2))
+    sheet = Image.new("RGB", (column * len(NAMES) + 16, half * 2))
     draw = ImageDraw.Draw(sheet)
     for t, (theme, color) in enumerate(THEMES.items()):
         ink = "#dbdee1" if theme == "dark" else "#313338"
@@ -111,7 +112,7 @@ def main(source, out):
 
     count = 9
     width = count * (128 + 48 + 22 + 14)
-    strip = Image.new("RGB", (width, 6 * 2 * 132))
+    strip = Image.new("RGB", (width, len(NAMES) * 2 * 132))
     draw = ImageDraw.Draw(strip)
     for i, name in enumerate(NAMES):
         n = len(loops[name])

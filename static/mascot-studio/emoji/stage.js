@@ -6,6 +6,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createMascot,pose,moods,palette,orbRadii } from '../rig.js';
 import { createFace } from './face.js';
 import { emotes,plates } from './emotes.js';
+import { createTape } from './tape.js';
 
 const SIZE=768,scene=new T.Scene(),camera=new T.PerspectiveCamera(36,1,.1,100);
 const renderer=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
@@ -35,7 +36,7 @@ for(const plate of plates){
   const light=get(plate+'Underlight_default').clone();
   light.traverse(s=>{if(s.isSpotLight)s.target=s.children.find(c=>c.name===s.name+'Target');});
   for(const mood of moods)get(plate+'Underlight_'+mood).removeFromParent();
-  get('ArmorRig').add(light);lights.push([plate,light]);
+  get('ArmorRig').add(light);light.traverse(s=>{if(s.isLight)s.userData.power=s.intensity;});lights.push([plate,light]);
 }
 for(const mood of moods){
   const material=get('Glass_'+mood).material;material.envMap=casingMap;material.envMapIntensity=.5;
@@ -62,6 +63,7 @@ function tintShells(mood){
     color.needsUpdate=true;}
 }
 const face=createFace();get('Body').add(face.group);
+const tape=createTape();scene.add(tape.group);
 const maskMaterial=new T.MeshBasicMaterial({color:0xffffff,toneMapped:false});
 
 window.emotes=Object.fromEntries(Object.entries(emotes).map(([k,v])=>[k,{seconds:v.seconds,frames:v.frames}]));
@@ -70,10 +72,13 @@ window.renderFrame=(name,u)=>{
   pose(model,mood,0);get('Face').visible=false;
   const state=evaluate(u);tintShells(mood);
   for(const m of moods){const on=m===mood;get('Orb_'+m).visible=on;for(const p of plates)get(p+'Trim_'+m).visible=on;}
+  // Flying away shrinks the whole model; its own lights dim to match the distance.
+  const {x,y,k:size}=state.flight??{x:0,y:0,k:1};
+  model.visible=size>0;model.scale.setScalar(size||1);model.position.set(x,y,0);tape.update(state.tape);
   const orb=state.orb??1.34;get('Orb_'+mood).scale.setScalar(orb);face.group.scale.setScalar(orb);
   const body=get('Body');body.position.set(...(state.position??[0,0,0]));body.rotation.set(...(state.rotation??[0,0,0]));body.scale.set(...(state.scale??[1,1,1]));
   get('ArmorRig').rotation.set(0,0,state.orbit??0);
-  for(const [plate,light] of lights){light.traverse(s=>{if(s.isLight)s.color.setHex(palette[mood]);});}
+  for(const [plate,light] of lights){light.traverse(s=>{if(s.isLight){s.color.setHex(palette[mood]);s.intensity=s.userData.power*size*size;}});}
   // Smaller plates, set further out than the studio's, leave room for the face.
   for(const plate of plates){
     const p=get(plate),out=new T.Vector3().fromArray(p.userData.openDirection),k=.86;

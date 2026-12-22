@@ -1,5 +1,6 @@
-// Six seamless loops, tuned for 22-48 px. evaluate(u) must be periodic in u.
+// Seven seamless loops, tuned for 22-48 px. evaluate(u) must be periodic in u.
 import * as T from 'three';
+import { flight,wrap } from './tape.js';
 export const plates=['Crown','Chin','Side','RearCap'];
 const TAU=Math.PI*2,sin=x=>Math.sin(x*TAU),cos=x=>Math.cos(x*TAU);
 const smooth=(a,b,x)=>{const t=Math.min(1,Math.max(0,(x-a)/(b-a)));return t*t*t*(t*(t*6-15)+10);};
@@ -52,5 +53,14 @@ export const emotes={
     return {position:[0,-.12*sigh,0],rotation:[.16+.05*sigh,-.05,-.06-.05*sigh],
       plates:Object.fromEntries(plates.map(n=>[n,p=>{p.position.y-=.10*sigh;push(-.03)(p);}])),
       face:{eyes:{gaze:[0,-.07],open:.90-.12*sigh},brow:[.36,.09],mouth:{type:'curve',width:.20,bend:.14,y:-.46},tears:u>.1&&u<.9?[[.40,-.10-.42*fall,.15*window_(u,.10,.25,.78,.90)]]:null}};
+  }},
+  fly:{mood:'default',seconds:2,frames:40,evaluate(u){
+    // Qubit cruises with the tape streaming behind, winds up, shoots off to a
+    // vanishing point, then pops back out of the dust.
+    const t=wrap(u),dash=smooth(.25,.36,t),windup=smooth(.14,.25,t)*(1-dash),bob=sin(u*3);
+    return {camera:[0,0,11.6],flight:flight(t),tape:t,
+      position:[0,.05*bob*(1-dash),0],rotation:[-.10,.12,-.24-.12*dash+.12*windup+.03*bob],scale:[1+.10*windup,1-.10*windup,1],
+      plates:every(push(.03+.03*bob-.05*windup)),
+      face:{eyes:{gaze:[.05,.04],size:1.06},mouth:{type:'open',width:.25,height:.31,y:-.25}}};
   }},
 };

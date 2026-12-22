@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rebuild all six emoji, or only those named: npm ci && sh emoji/make.sh [wave ...]
+# Rebuild every emoji, or only those named: npm ci && sh emoji/make.sh [wave ...]
 set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
