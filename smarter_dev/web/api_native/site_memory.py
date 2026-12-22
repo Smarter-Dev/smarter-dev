@@ -462,8 +462,9 @@ class SitePublicMemoryController(Controller):
         try:
             files = await public_files(db_session)
             if files is not None and (entry := files.paths.get(file_id)) is not None:
-                body = await files.read(db_session, entry)
-                if body is not None:
+                result = await files.read(db_session, entry)
+                if result is not None:
+                    entry, body = result
                     return SiteFileRead(
                         **_file_entry(entry, viewer_ids).model_dump(),
                         content=None if body.problem else body.shown(viewer_ids),

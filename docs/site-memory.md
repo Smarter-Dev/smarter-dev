@@ -55,13 +55,21 @@ Never log paths or contents, including in exceptions or page titles.
   Opted-out lines disappear before checking the body. An empty result is
   `""`, and a failed check is `null`. Neither response carries sizes or counts.
 
-The process caches the checked directory and name sets for at most 300 seconds.
+Bare names match across Markdown escapes such as `cool\_user`. Underscores
+separate words. In paths, a letter next to a digit or a lowercase letter
+followed by an uppercase one also separates words. For example, `quillNotes`
+matches `quill`, while `quillnotes` does not.
+
+The process caches the checked directory, name sets and up to eight checked
+bodies for at most 300 seconds.
 Every request checks the public guild, its four memory texts, the block-list
 revision and all file IDs and revisions. Edits, moves, retags and purge rewrites
 advance revisions. A cold read scans all files for names off the event loop,
 then verifies the snapshot before publishing it. Concurrent readers share the
-refresh. Opening reads just the selected body on a hit and verifies the state
-again after checking it. Names from linked IDs are restored per request.
+refresh. On a body cache miss, the server reads just that file and verifies
+the state again after checking it. A change to the chosen file or disabling
+the page returns 404. Other changes get one retry with fresh masking, then
+503 if the state keeps changing. Linked names are restored per request.
 Other changes to historical names can take up to 300 seconds to appear.
 
 ### Member notes

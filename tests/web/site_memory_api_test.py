@@ -1076,3 +1076,172 @@ async def test_file_failures_do_not_log_data(
         assert response.headers["cache-control"] == "private, no-store"
         for value in ("private-path", "private-text"):
             assert value not in response.text and value not in caplog.text
+
+
+@pytest.mark.parametrize("opted_out", [False, True])
+async def test_identifier_boundaries_in_public_files_and_memory(
+    site_client, db_session, opted_out
+):
+    client, _ = site_client
+    prose = (
+        "_Quill_ left\n__Quill__ left\nsee quill_notes.md\n"
+        "see notes_quill.md\ncool\\_user joined\ncool\\.user joined\n"
+        "charts and party"
+    )
+    await seed_memory(
+        db_session,
+        content=prose,
+        facts=f"<{OTHER}:Quill> <{OTHER}:art> <{OTHER}:cool_user> <{OTHER}:cool.user>",
+    )
+    matched = {
+        "members/quill_notes.md": "members/a member_notes.md",
+        "notes_quill.md": "notes_a member.md",
+        "quill2.md": "a member2.md",
+        "2quill.md": "2a member.md",
+        "quillNotes.md": "a memberNotes.md",
+        "notesQuill.md": "notesa member.md",
+        "QuillNotes.md": "a memberNotes.md",
+        "cool\\_user.md": "a member.md",
+        "cool\\.user.md": "a member.md",
+    }
+    unchanged = ["charts.md", "party.md", "quillnotes.md"]
+    db_session.add_all(
+        agent_file(i, path, prose) for i, path in enumerate([*unchanged, *matched], 1)
+    )
+    if opted_out:
+        await opt_out(db_session, OTHER)
+    await db_session.commit()
+    listing = (await client.get(FILES)).json()["files"]
+    expected = unchanged if opted_out else [*unchanged, *matched.values()]
+    assert [item["path"] for item in listing] == expected
+    body = (
+        "charts and party"
+        if opted_out
+        else (
+            "_a member_ left\n__a member__ left\nsee a member_notes.md\n"
+            "see notes_a member.md\na member joined\na member joined\ncharts and party"
+        )
+    )
+    assert (await client.get(PUBLIC_URL)).json()["memory"] == body
+    assert (await client.get(FILE)).json()["content"] == body
+    hidden = await client.get(f"{FILES}/{note_uuid(4)}")
+    assert hidden.status_code == (404 if opted_out else 200)
+
+
+async def test_checked_body_invalidated_on_next_open(
+    site_client, db_session, monkeypatch
+):
+    client, _ = site_client
+    memory = await seed_memory(db_session)
+    selected = agent_file(1, "readme.md", "Wren wrote this.\n_Bob_ left.")
+    db_session.add(selected)
+    await db_session.commit()
+    checks = 0
+    original = public_files.PublicFiles.check_body
+
+    def counted(self, text):
+        nonlocal checks
+        checks += 1
+        return original(self, text)
+
+    monkeypatch.setattr(public_files.PublicFiles, "check_body", counted)
+    for _ in range(2):
+        assert (await client.get(FILE)).json()[
+            "content"
+        ] == "Wren wrote this.\n_a member_ left."
+    assert checks == 1
+    await opt_out(db_session, OTHER)
+    await db_session.commit()
+    assert (await client.get(FILE)).json()["content"] == "Wren wrote this."
+    db_session.add(agent_file(2, "names.md", f"<{MEMBER}:wren>"))
+    await db_session.commit()
+    assert (await client.get(FILE)).json()["content"] == "a member wrote this."
+    selected.content = "Revised."
+    selected.revision += 1
+    await db_session.commit()
+    assert (await client.get(FILE)).json()["content"] == "Revised."
+    assert checks == 4
+    memory.public_page_enabled = False
+    await db_session.commit()
+    assert (await client.get(FILE)).status_code == 404
+
+
+async def test_directory_and_body_expiry_and_identity_map_refresh(
+    site_client, db_session, monkeypatch
+):
+    from sqlalchemy import update
+
+    client, _ = site_client
+    memory = await seed_memory(db_session)
+    db_session.add(agent_file(1, "index.md", "Juniper and Maple."))
+    await db_session.commit()
+    now = 1.0
+    monkeypatch.setattr(public_files, "time", SimpleNamespace(monotonic=lambda: now))
+    assert (await client.get(FILE)).json()["content"] == "Juniper and Maple."
+    await seed_note(db_session, f"<{MEMBER}:juniper>")
+    now += 299
+    assert (await client.get(FILE)).json()["content"] == "Juniper and Maple."
+    now += 1
+    assert (await client.get(FILE)).json()["content"] == "a member and Maple."
+    # Simulate another writer while this session still holds the old ORM row.
+    await db_session.execute(
+        update(ChatAgentGuildMemory)
+        .where(ChatAgentGuildMemory.guild_id == GUILD)
+        .values(facts=f"<{MEMBER}:maple>")
+        .execution_options(synchronize_session=False)
+    )
+    await db_session.commit()
+    assert not memory.facts
+    assert (await client.get(FILE)).json()["content"] == "a member and a member."
+    assert "maple" in memory.facts
+
+
+@pytest.mark.parametrize("change", ["switch", "edit", "sibling", "unstable", "opt-out"])
+async def test_file_changes_between_body_check_and_response(
+    site_client, db_session, monkeypatch, change
+):
+    client, _ = site_client
+    memory = await seed_memory(db_session)
+    selected = agent_file(1, "wren.md", "Wren saved this.\nBob left.")
+    sibling = agent_file(2, "second.md")
+    db_session.add_all([selected, sibling])
+    await db_session.commit()
+    calls = 0
+
+    async def change_after_check(fn, *args):
+        nonlocal calls
+        checked = await asyncio.to_thread(fn, *args)
+        if fn.__name__ != "check_body":
+            return checked
+        calls += 1
+        if calls == 1 or change == "unstable":
+            if change == "switch":
+                memory.public_page_enabled = False
+            elif change == "edit":
+                selected.content = "New body"
+                selected.revision += 1
+            elif change == "opt-out":
+                await opt_out(db_session, OTHER)
+            else:
+                sibling.content = f"<{MEMBER}:wren>"
+                sibling.revision += 1
+            await db_session.commit()
+        return checked
+
+    monkeypatch.setattr(
+        public_files, "asyncio", SimpleNamespace(to_thread=change_after_check)
+    )
+    response = await client.get(FILE)
+    if change in {"switch", "edit"}:
+        assert response.status_code == 404
+        assert calls == 1
+        assert "Wren" not in response.text
+    else:
+        assert calls == 2
+        if change == "unstable":
+            assert response.status_code == 503
+        elif change == "opt-out":
+            assert response.json()["content"] == "Wren saved this."
+        else:
+            assert response.json()["path"] == "a member.md"
+            assert response.json()["content"] == "a member saved this.\na member left."

@@ -6,6 +6,7 @@ import asyncio
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from uuid import UUID
 
@@ -19,7 +20,6 @@ from smarter_dev.web.chat_agent_public import MIN_NAME_CHARS
 from smarter_dev.web.chat_agent_public import PLACEHOLDER_WORDS
 from smarter_dev.web.chat_agent_public import PublicBlock
 from smarter_dev.web.chat_agent_public import blocked_member_names
-from smarter_dev.web.chat_agent_public import names_someone
 from smarter_dev.web.chat_agent_public import page_member_names
 from smarter_dev.web.chat_agent_public import public_block
 from smarter_dev.web.chat_agent_public import public_guild_memory
@@ -82,20 +82,23 @@ class PublicFiles:
     blocked: frozenset[str]
     names: frozenset[str]
 
+    # Bound retained parts even for a guild full of 20,000-character bodies.
+    # This cache lives only as long as this checked directory snapshot.
+    bodies: dict[UUID, PublicBlock] = field(default_factory=dict, compare=False)
+
     def check_body(self, text: str) -> PublicBlock:
-        # The gate handles IDs and id-less tags. A known opted-out name in
-        # plain prose also withholds the entire line.
-        if self.blocked:
-            text = "\n".join(
-                line
-                for line in text.splitlines()
-                if not names_someone(line, self.blocked)
-            )
-        return public_block(text, self.names, self.gate, self.blocked)
+        checked = public_block(text, self.names, self.gate, self.blocked)
+        # No raw text, omitted lines, admin diagnostics or rendered viewer names.
+        if checked.problem:
+            return PublicBlock(problem=checked.problem)
+        return PublicBlock(parts=checked.parts)
 
     async def read(
-        self, session: AsyncSession, entry: PublicPath
-    ) -> PublicBlock | None:
+        self, session: AsyncSession, entry: PublicPath, *, retry: bool = True
+    ) -> tuple[PublicPath, PublicBlock] | None:
+        # public_files has just validated the directory on this request.
+        if entry.id in self.bodies:
+            return entry, self.bodies[entry.id]
         text = await session.scalar(
             select(ProactiveFile.content).where(
                 ProactiveFile.guild_id == self.state.guild,
@@ -106,8 +109,30 @@ class PublicFiles:
         if text is None:
             return None
         body = await asyncio.to_thread(self.check_body, text)
-        # Don't pair an older name set with a concurrent edit, switch or purge.
-        return body if await _snapshot(session) == self.state else None
+        current = await _snapshot(session)
+        if current == self.state:
+            if len(self.bodies) >= 8:
+                self.bodies.pop(next(iter(self.bodies)))
+            self.bodies[entry.id] = body
+            return entry, body
+
+        # A move, purge or switch can revoke the original lookup. A sibling
+        # edit can change the name set too, so retry *both* fields together.
+        if (
+            current is None
+            or current.guild != self.state.guild
+            or (entry.id, entry.revision) not in current.versions
+        ):
+            return None
+        if not retry:
+            raise RuntimeError("Public files changed during read")
+        fresh = await public_files(session)
+        if fresh is None or fresh.state.guild != current.guild:
+            return None
+        updated = fresh.paths.get(str(entry.id))
+        if updated is None or updated.revision != entry.revision:
+            return None
+        return await fresh.read(session, updated, retry=False)
 
 
 def _scan(
@@ -139,8 +164,8 @@ def _scan(
             normalize_path(text)
         except InvalidFile:
             continue
-        path = public_block(text, names, gate, blocked)
-        if path.lines_left_out or not path.shown() or names_someone(text, blocked):
+        path = public_block(text, names, gate, blocked, path=True)
+        if path.lines_left_out or not path.shown():
             continue
         paths[str(file_id)] = PublicPath(file_id, revision, updated_at, path)
     return PublicFiles(state, paths, gate, blocked, names)
