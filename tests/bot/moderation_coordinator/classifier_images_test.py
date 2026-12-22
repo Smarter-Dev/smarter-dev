@@ -339,7 +339,7 @@ def served(monkeypatch):
     def client(**kwargs):
         return real(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(clf.httpx, "AsyncClient", client)
+    monkeypatch.setattr(clf, "public_client", client)
     return seen, replies
 
 

@@ -12,8 +12,8 @@ import pydantic_monty as monty
 
 from smarter_dev.shared.code_sandbox import RunNotWanted
 from smarter_dev.shared.code_sandbox import run_sandboxed
+from smarter_dev.shared.public_http import validate_public_url
 from smarter_dev.web.chat.policy import IntelligencePolicy
-from smarter_dev.web.chat.safety import validate_public_url
 from smarter_dev.web.research_tools import brave_search
 from smarter_dev.web.research_tools import jina_read
 

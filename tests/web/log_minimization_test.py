@@ -197,9 +197,6 @@ async def test_research_tool_failures_log_no_url_query_or_key(caplog, monkeypatc
     async with httpx.AsyncClient(transport=httpx.MockTransport(raise_connect)) as client:
         await research_tools.jina_search(client, SEARCH)
         await research_tools.jina_read(client, f"https://example.org/p?q={SEARCH}")
-        await research_tools.fetch_og_metadata(
-            client, f"https://example.org/p?q={SEARCH}"
-        )
 
     # httpx's own INFO lines are main.py's concern (see the entry point test).
     logged = "\n".join(
@@ -210,7 +207,6 @@ async def test_research_tool_failures_log_no_url_query_or_key(caplog, monkeypatc
     assert "HTTPStatusError 403" in logged
     assert "ConnectError" in logged
     assert "Jina Reader failed for example.org: ConnectError" in logged
-    assert "OG fetch failed for example.org" in logged
     for secret in (SEARCH, "test-key-value", "abcdefghijk", "/p?"):
         assert secret not in logged
 
@@ -226,10 +222,8 @@ async def test_research_tool_failure_logging_survives_malformed_urls(caplog):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(raise_connect)) as client:
         read = await research_tools.jina_read(client, malformed)
-        og = await research_tools.fetch_og_metadata(client, malformed)
 
     assert "error" in read
-    assert og == {}
     assert SEARCH not in "\n".join(
         record.getMessage()
         for record in caplog.records

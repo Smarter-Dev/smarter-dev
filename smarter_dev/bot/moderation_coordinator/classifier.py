@@ -60,7 +60,6 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
 from pydantic import BaseModel
 from pydantic import Field
 from pydantic import create_model
@@ -102,6 +101,7 @@ from smarter_dev.bot.spam_ring import build_participant_material
 from smarter_dev.bot.spam_ring import participant_field_name
 from smarter_dev.bot.spam_ring import participant_question
 from smarter_dev.shared.exception_logging import log_exception
+from smarter_dev.shared.public_http import public_client
 from smarter_dev.web.llm_pricing import calc_cost_by_request
 
 logger = logging.getLogger(__name__)
@@ -547,7 +547,7 @@ async def fetch_image(url: str, limit: int) -> bytes:
     if parts.scheme != "https" or parts.hostname not in IMAGE_HOSTS:
         raise ValueError("not a Discord attachment URL")
     async with (
-        httpx.AsyncClient(timeout=IMAGE_FETCH_SECONDS) as client,
+        public_client(timeout=IMAGE_FETCH_SECONDS) as client,
         client.stream("GET", url) as response,
     ):
         response.raise_for_status()
