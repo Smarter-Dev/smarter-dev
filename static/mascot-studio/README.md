@@ -34,7 +34,7 @@ All eight moods share one shell arrangement and lighting setup. The assembly sit
 
 `rig.js` is the editable source, re-exported by `model.js`: `createMascot()` builds the character, `pose(root, mood, seconds)` evaluates the rig, and `createClips(root)` bakes transform and morph tracks at 30 fps. Run `npm run assets` after edits. `npm test` validates the actual GLB, plays every mood, checks surface-fit during blinks, verifies mood colors and shell spin, and ray-tests closed coverage and open face visibility.
 
-For profile icons, use square PNG and transparent background. For emotes, choose a mood and export a still or loop. For trailers, import GLB into the production scene for custom lighting, cameras, transparent renders, frame-accurate sequencing, and higher resolutions. The demo's video recorder captures real-time playback, so final production footage should be rendered offline. Studio lighting is intentionally separate from the reusable character asset; recreate it in the destination application.
+For Discord emoji, use the finished GIFs in `emoji/gifs` (see `emoji/README.md`). For profile icons, use square PNG and transparent background. For emotes, choose a mood and export a still or loop. For trailers, import GLB into the production scene for custom lighting, cameras, transparent renders, frame-accurate sequencing, and higher resolutions. The demo's video recorder captures real-time playback, so final production footage should be rendered offline. Studio lighting is intentionally separate from the reusable character asset; recreate it in the destination application.
 
 ## Blender assets
 
