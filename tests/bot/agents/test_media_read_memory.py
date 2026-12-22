@@ -436,10 +436,10 @@ async def test_a_declared_oversized_body_is_refused_before_reading(monkeypatch, 
     pulled: list[int] = []
     client = _client(200, {"content-length": str(MAX_DOWNLOAD_BYTES + 1)}, b"x", pulled)
     if module == "bot":
-        monkeypatch.setattr(web_fetch, "httpx", SimpleNamespace(AsyncClient=client))
+        monkeypatch.setattr(web_fetch, "public_client", client)
         assert await web_fetch.fetch_bytes("https://x/big.png") is None
     else:
-        monkeypatch.setattr(media_read.httpx, "AsyncClient", client)
+        monkeypatch.setattr(media_read, "public_client", client)
         assert await media_read._fetch_bytes("https://x/big.png") is None
     assert pulled == []
 
@@ -450,10 +450,10 @@ async def test_an_undeclared_oversized_body_is_abandoned_at_the_cap(monkeypatch,
     body = b"\0" * (MAX_DOWNLOAD_BYTES + 65536)
     client = _client(200, {}, body, pulled)
     if module == "bot":
-        monkeypatch.setattr(web_fetch, "httpx", SimpleNamespace(AsyncClient=client))
+        monkeypatch.setattr(web_fetch, "public_client", client)
         assert await web_fetch.fetch_bytes("https://x/big.png") is None
     else:
-        monkeypatch.setattr(media_read.httpx, "AsyncClient", client)
+        monkeypatch.setattr(media_read, "public_client", client)
         assert await media_read._fetch_bytes("https://x/big.png") is None
     assert len(pulled) <= MAX_DOWNLOAD_BYTES // 65536 + 1
 
@@ -602,10 +602,10 @@ async def test_both_fetchers_spool_a_large_image(monkeypatch, module):
     headers = {"content-length": str(len(body)), "content-type": "image/jpeg"}
     client = _client(200, headers, body, pulled)
     if module == "bot":
-        monkeypatch.setattr(web_fetch, "httpx", SimpleNamespace(AsyncClient=client))
+        monkeypatch.setattr(web_fetch, "public_client", client)
         fetched = await web_fetch.fetch_bytes("https://x/big.jpg", spill_images=True)
     else:
-        monkeypatch.setattr(media_read.httpx, "AsyncClient", client)
+        monkeypatch.setattr(media_read, "public_client", client)
         fetched = await media_read._fetch_bytes("https://x/big.jpg", image=True)
 
     spooled, _ = fetched
@@ -640,10 +640,10 @@ async def test_a_spool_is_deleted_when_closing_the_stream_fails(
             return Stream(super().stream(*args, **kwargs))
 
     if module == "bot":
-        monkeypatch.setattr(web_fetch, "httpx", SimpleNamespace(AsyncClient=Client))
+        monkeypatch.setattr(web_fetch, "public_client", Client)
         fetch = web_fetch.fetch_bytes("https://x/big.jpg", spill_images=True)
     else:
-        monkeypatch.setattr(media_read.httpx, "AsyncClient", Client)
+        monkeypatch.setattr(media_read, "public_client", Client)
         fetch = media_read._fetch_bytes("https://x/big.jpg", image=True)
 
     if closing is asyncio.CancelledError:

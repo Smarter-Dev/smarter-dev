@@ -34,6 +34,7 @@ from smarter_dev.shared.media_reads import SpooledImage
 from smarter_dev.shared.media_reads import media_read_slot
 from smarter_dev.shared.media_reads import read_body
 from smarter_dev.shared.media_reads import too_large_to_send
+from smarter_dev.shared.public_http import public_client
 from smarter_dev.web.research_tools import jina_read
 from smarter_dev.shared.credentials import require_credential
 
@@ -121,7 +122,7 @@ async def _fetch_bytes(
     body = None
     try:
         async with (
-            httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client,
+            public_client(timeout=30.0, follow_redirects=True) as client,
             client.stream("GET", url) as resp,
         ):
             if resp.status_code >= 400:

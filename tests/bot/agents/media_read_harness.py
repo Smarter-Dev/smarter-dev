@@ -186,7 +186,7 @@ def main(path: str, name: str, concurrency: int) -> dict:
     async def run() -> dict:
         media_reader._media_reader_agent = None
         with (
-            patch.object(web_fetch, "httpx", SimpleNamespace(AsyncClient=Client)),
+            patch.object(web_fetch, "public_client", Client),
             patch.object(media_reader, "_build_model", model),
             patch.object(media_reader, "get_audio_reader_agent", lambda: audio),
             patch.object(chat_tools, "_summarize_text", summarize),

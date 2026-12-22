@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from smarter_dev.shared.public_http import public_client
 from smarter_dev.shared.usage_meter import UsageMeter
 from smarter_dev.web.research_tools import RateLimiter, URLRateLimiter
 
@@ -40,7 +41,7 @@ class PipelineCache:
             # Lazy init so a cache constructed inside a sync block (e.g.
             # admin handler) doesn't fail. The worker job constructs and
             # closes it for the lifetime of the run.
-            self._http_client = httpx.AsyncClient(
+            self._http_client = public_client(
                 timeout=httpx.Timeout(30.0, connect=10.0),
                 follow_redirects=True,
             )

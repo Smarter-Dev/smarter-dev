@@ -17,6 +17,7 @@ from smarter_dev.shared import pdf_text
 from smarter_dev.shared.media_reads import MAX_DOWNLOAD_BYTES
 from smarter_dev.shared.media_reads import SpooledImage
 from smarter_dev.shared.media_reads import read_body
+from smarter_dev.shared.public_http import public_client
 from smarter_dev.shared.credentials import get_credential
 
 logger = logging.getLogger(__name__)
@@ -150,7 +151,7 @@ async def fetch_bytes(
     """
     body = None
     try:
-        async with asyncio.timeout(total_timeout), httpx.AsyncClient(
+        async with asyncio.timeout(total_timeout), public_client(
             timeout=30.0, follow_redirects=True
         ) as client:
             async with client.stream(

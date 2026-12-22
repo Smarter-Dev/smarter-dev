@@ -279,8 +279,8 @@ async def test_fetch_bytes_abandons_a_body_over_the_cap(monkeypatch):
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        web_fetch.httpx,
-        "AsyncClient",
+        web_fetch,
+        "public_client",
         lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
     )
 
