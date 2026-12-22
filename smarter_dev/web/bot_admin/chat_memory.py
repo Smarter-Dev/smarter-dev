@@ -142,7 +142,7 @@ class ChatMemoryAdminController(Controller):
     async def chat_memory_tag_name(
         self, request: Request, db_session: AsyncSession, guild_id: str
     ) -> Redirect:
-        """Tag every whole-word occurrence of a name in the three blocks."""
+        """Tag a name in memory blocks and long-term files as one change."""
         back = f"/admin/bot/guilds/{guild_id}/chat-memory"
         if not await verify_csrf(request):
             flash_error(request, "Your session expired. Please try again.")
@@ -161,6 +161,8 @@ class ChatMemoryAdminController(Controller):
             flash_error(
                 request, "This guild has no memory yet, so there is nothing to tag."
             )
+        elif result.file_refused:
+            flash_error(request, "A file name conflict, size limit or privacy rule prevented tagging. Nothing changed.")
         elif result.over_cap:
             flash_error(
                 request,
@@ -169,7 +171,7 @@ class ChatMemoryAdminController(Controller):
                 + " over its length limit, so nothing changed.",
             )
         elif result.total == 0:
-            flash_error(request, f"No block names {username} outside a tag.")
+            flash_error(request, f"No block or file names {username} outside a tag.")
         else:
             logger.info(
                 "Admin tagged %d bare name(s) in guild %s's chat memory",
@@ -179,6 +181,6 @@ class ChatMemoryAdminController(Controller):
             flash_success(
                 request,
                 f"Tagged {username} {result.total} time(s); "
-                "the memory history has the change.",
+                "updated the matching memory.",
             )
         return Redirect(path=back)

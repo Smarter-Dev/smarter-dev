@@ -301,6 +301,7 @@ allowed — that is a keyword watch, not a command.
   | `chat_agent_guild_memory` | One ≤2000-character markdown document per guild: who the people here are to the bot, the running jokes, the opinions it has formed. Beside it, a ≤750-character behavior block (how the bot has learned to act there) a ≤250-character personality block (who it is there) and a ≤1000-character facts block (durable facts about the bot, its setup and the server, kept until superseded or no longer true). | Prose the bot wrote about itself, not message text it read. |
   | `chat_agent_memory_revisions` | The last five nights of that document and its three blocks, per guild. | Same — it is the history of the bot's own writing. |
   | `chat_agent_memory_notes` | Notes the bot keeps mid-conversation, in its own words. | Deleted outright by the nightly job that folds them into the document, so they normally live under a day. A note about someone on the block list (below) is deleted by the same job without being folded in. A night whose dream fails keeps its notes for the next night, and a guild whose memory is paused (below) keeps them while the dream that consumes them is skipped. Only the proactive agent dreams, and only the guilds it runs, by the rule the bot's `execution_mode_for` uses: a guild on `PROACTIVE_AGENT_EMBEDDED_GUILD_IDS` is not the agent's; else one on `PROACTIVE_AGENT_EXTERNAL_GUILD_IDS` is; else one on `PROACTIVE_AGENT_SHADOW_GUILD_IDS` is not; else `PROACTIVE_AGENT_EXECUTION_MODE` decides (`external` means the agent's). No dream will ever consume a note in a guild the agent does not run, so the hourly retention job deletes such a note once it is 2 days old (the `unowned_memory_notes` pass, `delete_unowned_memory_notes` in `smarter_dev/web/retention.py`), paused or not. It does nothing when the mode is unset or invalid, when the mode is not `external` and the external list is empty, or when the mode is `external` and no guild is on the embedded or shadow list. |
+  | `proactive_files` | Long-term references in the agent's own words. A path and its text can both name people. Each guild has at most 200 files, with up to 200 characters per path and 20,000 per file. | Kept until the agent deletes or changes them. No age sweep or nightly consumption. Per-user deletion edits both fields. The opt-out gate hides matching paths and lines. |
   | `proactive_scheduled_wakes` | One-shot reminders in the agent's own words, up to 500 characters, scheduled at most 31 days ahead. | Completion, cancellation and privacy purge delete reminders. The hourly `delete_unowned_memory_notes` sweep removes all reminders for unowned guilds under the same ownership rules as memory notes. The first page of each worker poll deletes live reminders more than seven days overdue and trims dead letters after 48 hours. Dead letters contain no notes or Discord IDs. |
 
   The rule the bot is held to when writing any of it is *remember the person,
@@ -313,7 +314,7 @@ allowed — that is a keyword watch, not a command.
   This memory is permanent. Only the agent edits
   its own memory; no operator tool rewrites, blanks or deletes it, and none
   should be added. `memory_enabled` on a guild's row is a pause, not a reset:
-  set false, the stored document, blocks and revisions are all kept as they
+  set false, the stored document, blocks, files and revisions are all kept as they
   are, the bot is not shown them and the nightly dream skips the guild. Note
   writes do not check the flag, so a paused guild still accumulates notes; they
   are kept too, except in a guild the agent does not run, where the 2-day
@@ -321,7 +322,7 @@ allowed — that is a keyword watch, not a command.
 
   Removing one person from this memory is a purge the agent carries out
   itself, given that person's id: it rewrites the lines of the document, its
-  blocks, notes and revisions that mention them and leaves everything else
+  blocks, file paths, file contents, notes and revisions that mention them and leaves everything else
   intact. The admin starts it from the Privacy Purges page
   (`/admin/bot/privacy-purges`, #79); nothing else may edit this memory for a
   deletion request (`docs/privacy-deletion-runbook.md`).

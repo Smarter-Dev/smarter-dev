@@ -55,6 +55,8 @@ What is deliberately *not* swept here:
 The chat agent's three-layer memory — ``chat_agent_guild_memory``,
 ``chat_agent_memory_notes`` and ``chat_agent_memory_revisions`` — is exempt by
 design, and the exemption is pinned by a test in ``tests/web/test_retention.py``.
+The proactive agent's long-term references in ``proactive_files`` share the
+blob's exemption, even in an unowned guild. The per-user purge edits them.
 The blob and its revision history are prose the agent wrote *about itself*
 rather than message text it read: no verbatim quotes, no private or sensitive
 detail, only who these people are to it. Scrubbing that on the retention

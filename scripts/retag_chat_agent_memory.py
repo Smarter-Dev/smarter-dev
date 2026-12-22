@@ -2,13 +2,13 @@
 """One-off: rewrite stored chat-agent memory into the ``<id:username>`` tag form (#104).
 
 Converts ``username (id N)``, and every ``<@N>`` mention whose name is known,
-to ``<N:username>`` in every guild's memory, behavior and personality blocks
+to ``<N:username>`` in every guild's memory blocks, file paths, file contents
 and pending notes (see :mod:`smarter_dev.web.chat_memory_retag`). A dry run by
 default: it logs, per guild, how many references each column would convert,
 how many known usernames would still appear outside a tag, and whether a
 column would go over its cap, then rolls back. ``--apply`` writes each guild
-in its own transaction with a memory revision, and refuses (leaves untouched)
-a guild with a column that would go over its cap. Counts only, never text.
+in its own transaction. A size limit, path conflict or file privacy refusal
+leaves the whole guild untouched. Counts only, never text.
 Running it again converts nothing. Exits 1 when ``--apply`` refused a guild.
 
 Run it after the deploy that carries #104, as the Job in
@@ -41,7 +41,9 @@ def _counts(values: dict[str, int]) -> str:
 
 
 def report(plan: GuildRetag, *, applied: bool) -> None:
-    if plan.refused:
+    if plan.file_refused:
+        verdict = "refused, file constraint or privacy conflict"
+    elif plan.refused:
         verdict = "refused, over cap in " + ",".join(plan.over_cap)
     elif plan.total == 0:
         verdict = "nothing to convert"

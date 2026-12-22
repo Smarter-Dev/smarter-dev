@@ -1643,3 +1643,25 @@ async def test_purge_discovers_wake_only_guild_and_clears_in_flight_writes(
         await record_ack(db_session, request.run_id, ack)
         await db_session.commit()
         assert (await db_session.scalar(select(ProactiveScheduledWake)) is not None) == replay
+
+
+async def test_file_only_guild_and_verification_never_report_paths(db_session, redis):
+    from smarter_dev.shared.privacy_purge import PurgeTarget
+    from smarter_dev.web.chat_bot_purge import affected_guild_ids
+    from smarter_dev.web.chat_bot_purge import flagged_guilds
+    from smarter_dev.web.chat_bot_purge import scan_stores
+    from smarter_dev.web.models import ProactiveFile
+
+    row = ProactiveFile(
+        guild_id=_GUILD, path="private/kai", content=f"secret {_KAI_ID}"
+    )
+    db_session.add(row)
+    await db_session.commit()
+    assert _GUILD in await affected_guild_ids(db_session)
+    report = await scan_stores(db_session, redis, PurgeTarget.build(_KAI_ID, ["kai"]))
+    assert {hit["location"] for hit in report["remains"]} == {
+        f"file:{row.id}/path",
+        f"file:{row.id}/content",
+    }
+    assert _GUILD in flagged_guilds({}, report)
+    assert "private" not in str(report) and "secret" not in str(report)

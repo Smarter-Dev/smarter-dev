@@ -791,6 +791,7 @@ async def test_the_final_notes_pass_reviews_new_and_mentioning_notes_only(
     db_session, session_factory
 ):
     from sqlalchemy import select
+
     from smarter_dev.web.chat_memory_purge import purge_guild_notes
     from smarter_dev.web.models import ProactiveScheduledWake
 
@@ -921,3 +922,102 @@ async def test_purge_rewrites_the_facts_block_too(db_session, session_factory):
     assert memory.facts == "Server is Pine."
     revisions = (await db_session.scalars(select(ChatAgentMemoryRevision))).all()
     assert not any(KAI.id_hits(r.facts or "") for r in revisions)
+
+
+async def test_files_only_purge_preserves_unrelated_bytes_and_replans(
+    db_session, session_factory
+):
+    from smarter_dev.web.models import ProactiveFile
+
+    row = ProactiveFile(
+        guild_id=_GUILD,
+        path=f"projects/<{_KAI_ID}:kai>/notes.md",
+        content="  heading  \r\n" + KAI_LINE + "\r\n" + MIXED_NOTE + "\n",
+    )
+    other = ProactiveFile(guild_id=_GUILD, path="other", content="unchanged")
+    db_session.add_all([row, other])
+    await db_session.commit()
+    key, other_id = row.id, other.id
+
+    async def concurrent_edit():
+        agent.before_answer = None
+        row.content += "new line  \n"
+        row.revision += 1
+        await db_session.commit()
+
+    agent = _ScriptedPurgeAgent(before_answer=concurrent_edit)
+    result = await purge_guild_memory(
+        session_factory, guild_id=_GUILD, target=KAI, now=_NOW, agent=agent
+    )
+    assert result.outcome == "purged"
+    assert result.files_rewritten == 1 and result.model_calls == 2
+    assert "projects" not in str(result.as_step())
+    db_session.expire_all()
+    cleaned = await db_session.get(ProactiveFile, key)
+    assert cleaned.path.startswith("projects/item-") and cleaned.path.endswith(
+        "/notes.md"
+    )
+    assert (
+        cleaned.content
+        == "  heading  \r\nnia argued about cmake; nia won.\nnew line  \n"
+    )
+    assert cleaned.revision == 3
+    assert (await db_session.get(ProactiveFile, other_id)).revision == 1
+    again = await purge_guild_memory(
+        session_factory, guild_id=_GUILD, target=KAI, now=_NOW, agent=agent
+    )
+    assert again.outcome == "unchanged" and again.model_calls == 0
+
+
+@pytest.mark.parametrize(
+    "source,occupied",
+    [
+        ("kai", "other"),
+        ("kai and nia/log", "nia/log"),
+        ("kai and nia/log", "nia"),
+        ("kai and nia", "nia/log"),
+        ("kai/" + "x" * 196, "other"),
+    ],
+)
+async def test_path_fallback_preserves_both_files(
+    db_session, session_factory, source, occupied
+):
+    from smarter_dev.web.models import ProactiveFile
+
+    row = ProactiveFile(guild_id=_GUILD, path=source, content=KAI_LINE + "\nkeep")
+    other = ProactiveFile(guild_id=_GUILD, path=occupied, content="other")
+    db_session.add_all([row, other])
+    await db_session.commit()
+    result = await purge_guild_memory(
+        session_factory,
+        guild_id=_GUILD,
+        target=KAI,
+        now=_NOW,
+        agent=_ScriptedPurgeAgent(),
+    )
+    assert result.files_rewritten == 1
+    await db_session.refresh(row)
+    await db_session.refresh(other)
+    assert row.content == "keep" and row.revision == 2
+    assert row.path and "/" not in row.path and not KAI.mentions(row.path)
+    assert row.path != occupied
+    assert (other.path, other.content, other.revision) == (occupied, "other", 1)
+
+
+async def test_slash_in_display_name_is_purged_from_path(db_session, session_factory):
+    from smarter_dev.web.models import ProactiveFile
+
+    row = ProactiveFile(guild_id=_GUILD, path="team/sun/moon/plan", content="unchanged")
+    db_session.add(row)
+    await db_session.commit()
+    target = PurgeTarget.build(_KAI_ID, ["sun/moon"])
+    await purge_guild_memory(
+        session_factory,
+        guild_id=_GUILD,
+        target=target,
+        now=_NOW,
+        agent=_ScriptedPurgeAgent(),
+    )
+    await db_session.refresh(row)
+    assert row.path.startswith("team/") and row.path.endswith("/plan")
+    assert not target.mentions(row.path) and row.content == "unchanged"

@@ -99,6 +99,7 @@ from smarter_dev.web.models import ChatBotPurgeRequest
 from smarter_dev.web.models import ChatBotReplyMentionSetting
 from smarter_dev.web.models import ProactiveAgentHistory
 from smarter_dev.web.models import ProactiveChannelSettings
+from smarter_dev.web.models import ProactiveFile
 from smarter_dev.web.models import ProactiveRecipe
 from smarter_dev.web.models import ProactiveScheduledWake
 
@@ -136,7 +137,7 @@ MAX_COMMAND_GUILDS = 500
 MEMORY_STORES = frozenset(
     {
         "chat_agent_guild_memory", "chat_agent_memory_notes",
-        "chat_agent_memory_revisions", "proactive_scheduled_wakes",
+        "chat_agent_memory_revisions", "proactive_scheduled_wakes", "proactive_files",
     }
 )
 SessionFactory = Callable[[], contextlib.AbstractAsyncContextManager[AsyncSession]]
@@ -699,6 +700,7 @@ async def affected_guild_ids(session: AsyncSession) -> list[str]:
         ProactiveChannelSettings.guild_id,
         ProactiveAgentHistory.guild_id,
         ProactiveScheduledWake.guild_id,
+        ProactiveFile.guild_id,
         ChatAgentEngagement.guild_id,
     ):
         guilds.update(g for g in (await session.scalars(select(column).distinct())).all() if g)
@@ -1343,6 +1345,18 @@ async def scan_stores(session: AsyncSession, redis, target: PurgeTarget) -> dict
         )
         if hit:
             remains.append(hit)
+    files = await session.stream_scalars(select(ProactiveFile).execution_options(yield_per=100))
+    async for row in files:
+        checked += 1
+        for field_name in ("path", "content"):
+            hit = _hit(
+                "proactive_files",
+                f"file:{row.id}/{field_name}",
+                *target.value_hits(getattr(row, field_name)),
+                row.guild_id,
+            )
+            if hit:
+                remains.append(hit)
     live_wakes = select(ProactiveScheduledWake).where(ProactiveScheduledWake.note.is_not(None))
     for wake in (await session.scalars(live_wakes)).all():
         checked += 1

@@ -404,3 +404,37 @@ def test_the_admin_page_has_the_tag_form_and_lists_the_names():
     assert "/chat-memory/tag-name" in source
     assert 'name="name"' in source and 'name="discord_id"' in source
     assert "block.names_masked" in source
+
+
+@pytest.mark.parametrize("problem", ["collision", "path", "content"])
+async def test_file_refusal_rolls_back_admin_tagging(db_session, problem):
+    from smarter_dev.web.models import ProactiveFile
+
+    await _seed_memory(db_session, content="Rio runs CI.")
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    before = memory.revision
+    path = "private/Rio" if problem != "path" else "x" * 196 + "/Rio"
+    content = "secret Rio" if problem != "content" else "x" * 19996 + " Rio"
+    rows = [
+        ProactiveFile(guild_id=_GUILD, path=path, content=content),
+        ProactiveFile(guild_id=_GUILD, path="safe", content="Rio wins"),
+    ]
+    if problem == "collision":
+        rows.append(
+            ProactiveFile(guild_id=_GUILD, path=f"private/<{RIO}:Rio>", content="other")
+        )
+    db_session.add_all(rows)
+    await db_session.commit()
+
+    _, success, error = await _post_tag(db_session, {"name": "Rio", "discord_id": RIO})
+    assert error.called and not success.called
+    assert error.call_args.args[1] == (
+        "A file name conflict, size limit or privacy rule prevented tagging. Nothing changed."
+    )
+    db_session.expire_all()
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert (memory.content, memory.revision) == ("Rio runs CI.", before)
+    for row in rows:
+        await db_session.refresh(row)
+    assert (rows[0].path, rows[0].content, rows[0].revision) == (path, content, 1)
+    assert rows[1].content == "Rio wins"

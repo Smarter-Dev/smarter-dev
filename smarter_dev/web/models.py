@@ -6910,3 +6910,19 @@ class JamSubmission(Base):
     )
 
     team: Mapped["JamTeam | None"] = relationship()
+
+
+class ProactiveFile(Base):
+    """Guild-local long-term agent storage. Directories are path prefixes."""
+
+    __tablename__ = "proactive_files"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "path", name="uq_proactive_file_path"),
+        CheckConstraint("length(content) <= 20000", name="ck_proactive_file_size"),
+    )
+
+    id: Mapped[UUID] = mapped_column(PostgresUUID(as_uuid=True), primary_key=True, default=uuid4)
+    guild_id: Mapped[str] = mapped_column(String(20))
+    path: Mapped[str] = mapped_column(String(200))
+    content: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, server_default="1")

@@ -269,3 +269,49 @@ def test_the_job_runs_the_script_from_the_web_image():
 async def test_the_script_takes_one_mode():
     with pytest.raises(SystemExit):
         await _script().main(["--dry-run", "--apply"])
+
+
+async def test_files_only_retag_and_admin_tag_are_atomic(db_session):
+    from smarter_dev.web.chat_memory_retag import guild_ids
+    from smarter_dev.web.chat_memory_retag import tag_name_in_blocks
+    from smarter_dev.web.models import ProactiveFile
+
+    row = ProactiveFile(
+        guild_id=_GUILD, path=f"kai (id {KAI})/info", content=f"nia (id {NIA}) and kai"
+    )
+    db_session.add(row)
+    await db_session.commit()
+    key = row.id
+    assert _GUILD in await guild_ids(db_session)
+    plan = await apply_guild(db_session, _GUILD)
+    assert plan.converted["files"] == 2
+    await db_session.refresh(row)
+    assert row.path == f"<{KAI}:kai>/info" and row.content == f"<{NIA}:nia> and kai"
+    db_session.add(ProactiveFile(guild_id=_GUILD, path="kai/info", content="unique"))
+    await db_session.commit()
+    result = await tag_name_in_blocks(db_session, _GUILD, "kai", KAI)
+    assert result.file_refused
+    row = await db_session.get(ProactiveFile, key)
+    assert row.content.endswith("and kai") and row.revision == 2
+
+
+@pytest.mark.parametrize("column", ["path", "content"])
+async def test_retag_overflow_leaves_whole_guild_unchanged(db_session, column):
+    from smarter_dev.web.models import ProactiveFile
+
+    note_id = await _seed(db_session)
+    mention = f"<@{MAL}>"
+    path = "x" * (199 - len(mention)) + "/" + mention if column == "path" else "short"
+    content = "x" * (20000 - len(mention)) + mention if column == "content" else "short"
+    row = ProactiveFile(guild_id=_GUILD, path=path, content=content)
+    db_session.add(row)
+    await db_session.commit()
+    plan = await apply_guild(db_session, _GUILD)
+    assert plan.refused and plan.file_refused
+    await db_session.refresh(row)
+    assert (row.path, row.content, row.revision) == (path, content, 1)
+    memory = await get_guild_memory_blob(db_session, _GUILD)
+    assert memory.revision == 1 and f"kai (id {KAI})" in memory.content
+    assert (await db_session.get(ChatAgentMemoryNote, note_id)).content.startswith(
+        "nia (id"
+    )

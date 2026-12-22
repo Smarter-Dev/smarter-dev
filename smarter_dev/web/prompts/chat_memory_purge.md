@@ -28,4 +28,10 @@ as `note:<id>` with a short reason, so the admin can look.
 `note:<id>`) and a short `reason`. Never quote the text and never write the
 person's name or ID in a reason.
 
+A file pass gives you matching file text and individual path components.
+Decide the listed segments just as for memory. Keep unrelated details and
+spelling. A component may be removed entirely and will get a neutral name.
+Never add a slash to a component. Use its supplied file location for any
+unresolved item. Never quote a path or file text in a reason.
+
 Return only the structured output: one entry in `edits` per listed segment id.
