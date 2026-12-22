@@ -9,6 +9,12 @@ and the ``Host`` header still use the URL's hostname.
 
 Calls to our own services must not use it. It ignores proxy environment
 variables: a proxy would resolve the name itself, out of reach of the check.
+
+It also bounds what a reply can expand to. httpx expands each network chunk
+whole, before any size cap sees it, so a tiny compressed reply can fill the
+process. Replies are expanded here instead, a piece at a time, so the caller's
+own cap stops them. Only gzip and deflate are asked for and accepted; brotli,
+zstd and replies compressed more than once are refused.
 """
 
 from __future__ import annotations
@@ -16,12 +22,23 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+import zlib
+from collections.abc import AsyncIterator
 from urllib.parse import urlsplit
 
 import httpcore
 import httpx
 
+from smarter_dev.shared.media_reads import MAX_IMAGE_DOWNLOAD_BYTES
+
 _GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
+
+
+_EXPANDABLE = frozenset({"gzip", "x-gzip", "deflate", "br", "zstd"})
+_EXPANDED_PIECE = 64 * 1024
+# The largest cap any caller has: it stops a compressed reply for those with
+# none of their own.
+_MAX_EXPANDED_BYTES = MAX_IMAGE_DOWNLOAD_BYTES
 
 
 class UnsafeUrlError(ValueError):
@@ -130,13 +147,89 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+class _ExpandedStream(httpx.AsyncByteStream):
+    """A gzip or deflate body, expanded a bounded piece at a time."""
+
+    def __init__(self, raw: httpx.AsyncByteStream, coding: str) -> None:
+        self._raw = raw
+        self._coding = coding
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        deflate = self._coding == "deflate"
+        inflater = zlib.decompressobj(
+            zlib.MAX_WBITS if deflate else zlib.MAX_WBITS | 16
+        )
+        first = True
+        total = 0
+        async for data in self._raw:
+            # As httpx does: whatever follows the compressed body is ignored.
+            while data and not inflater.eof:
+                try:
+                    piece = inflater.decompress(data, _EXPANDED_PIECE)
+                except zlib.error as exc:
+                    if not (deflate and first):
+                        raise httpx.DecodingError(str(exc)) from exc
+                    # Some servers send deflate without the zlib header.
+                    inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+                    first = False
+                    continue
+                first = False
+                data = inflater.unconsumed_tail
+                while piece:
+                    yield piece
+                    # Checked after the caller has had the piece, so a caller's
+                    # own cap answers first.
+                    total += len(piece)
+                    if total > _MAX_EXPANDED_BYTES:
+                        raise httpx.DecodingError("reply expands past the limit")
+                    if len(piece) < _EXPANDED_PIECE or inflater.eof:
+                        break
+                    # zlib can hold more output than the input left shows.
+                    piece = inflater.decompress(data, _EXPANDED_PIECE)
+                    data = inflater.unconsumed_tail
+
+    async def aclose(self) -> None:
+        await self._raw.aclose()
+
+
+async def _bound_body(request: httpx.Request, response: httpx.Response) -> None:
+    """Make sure no part of ``response`` can expand or be buffered unbounded."""
+    if response.has_redirect_location:
+        # httpx reads a redirect's whole body before following it.
+        await response.stream.aclose()
+        response.stream = httpx.ByteStream(b"")
+        response.headers.pop("content-encoding", None)
+        response.headers.pop("content-length", None)
+        return
+    codings = [
+        value.strip().lower()
+        for value in response.headers.get_list("content-encoding", split_commas=True)
+    ]
+    # Codings httpx does not know are passed through as they are.
+    codings = [coding for coding in codings if coding in _EXPANDABLE]
+    if not codings:
+        return
+    if len(codings) > 1 or codings[0] in {"br", "zstd"}:
+        await response.stream.aclose()
+        raise httpx.DecodingError(
+            "reply uses a compression that is not accepted", request=request
+        )
+    response.stream = _ExpandedStream(response.stream, codings[0])
+    # Both describe the compressed body; left in, httpx would expand it again.
+    del response.headers["content-encoding"]
+    response.headers.pop("content-length", None)
+
+
 class _PublicTransport(httpx.AsyncHTTPTransport):
     def __init__(self) -> None:
-        super().__init__()
+        # Building the TLS settings blocks the event loop: do it once, and give
+        # the same ones to the pool httpx builds and the pool that replaces it.
+        ssl_context = httpx.create_ssl_context()
+        super().__init__(verify=ssl_context)
         # httpx has no option for the network backend, so the pool is replaced.
         # Its limits are httpx's defaults.
         self._pool = httpcore.AsyncConnectionPool(
-            ssl_context=httpx.create_ssl_context(),
+            ssl_context=ssl_context,
             max_connections=100,
             max_keepalive_connections=20,
             keepalive_expiry=5.0,
@@ -147,7 +240,10 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
         # Called once for each redirect hop.
         url = request.url
         _check_parts(url.scheme, url.host, bool(url.userinfo))
-        return await super().handle_async_request(request)
+        request.headers["Accept-Encoding"] = "gzip, deflate"
+        response = await super().handle_async_request(request)
+        await _bound_body(request, response)
+        return response
 
 
 def public_client(**kwargs) -> httpx.AsyncClient:
