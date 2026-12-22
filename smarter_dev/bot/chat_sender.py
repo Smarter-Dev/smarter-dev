@@ -6,9 +6,7 @@ voice messages, with ``chat_token``. Reads stay on the bot's own ``rest``, and
 so do moderation, bytes, squads and the other server features;
 ``tests/bot/qubit_sender_test.py`` lists which code may do which.
 
-The switch picks the sender, never the token: once a channel is Qubit's, a
-missing or refused token fails the send. It does not fall back to the existing
-bot, which would hide the fault and answer under two names.
+Which channels are Qubit's is ``smarter_dev.shared.qubit``.
 """
 
 from __future__ import annotations
@@ -23,7 +21,9 @@ from typing import Any
 
 import hikari
 
-from smarter_dev.shared.config import get_settings
+from smarter_dev.shared.qubit import posts_as_qubit
+from smarter_dev.shared.qubit import switched_on
+from smarter_dev.shared.qubit import usable_token
 
 logger = logging.getLogger(__name__)
 
@@ -41,33 +41,10 @@ class QubitUnavailable(hikari.HTTPError):
     """
 
 
-def posts_as_qubit(channel_id: Any) -> bool:
-    """Whether chat in this channel is Qubit's.
-
-    Everywhere once the cutoff is set, also while it is still ahead: the time
-    dates which old messages count as the bot's, not when to start. Before
-    that only in the test channels, which are exact ids: a thread is listed by
-    its own id, not its parent's.
-    """
-    settings = get_settings()
-    return (
-        settings.qubit_switched_at is not None
-        or str(channel_id) in settings.qubit_test_channels
-    )
-
-
-def switched_on() -> bool:
-    """Whether Qubit posts anywhere at all."""
-    settings = get_settings()
-    return settings.qubit_switched_at is not None or bool(settings.qubit_test_channels)
-
-
 def qubit_token() -> str:
     """Qubit's token; raises ``QubitUnavailable`` when there is no usable one."""
-    token = get_settings().qubit_bot_token
-    # A request header holds printable ASCII without spaces; anything else is
-    # no token of Discord's.
-    if not token or not token.isascii() or not token.isprintable() or " " in token:
+    token = usable_token()
+    if token is None:
         raise QubitUnavailable("Qubit has no usable token")
     return token
 

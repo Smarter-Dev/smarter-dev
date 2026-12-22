@@ -32,6 +32,7 @@ from smarter_dev.bot.plugins import proactive
 from smarter_dev.bot.services import chat_engine
 from smarter_dev.bot.services import discord_voice
 from smarter_dev.bot.services.chat_engine import ChannelEngine
+from smarter_dev.shared import qubit
 from smarter_dev.shared.config import Settings
 
 REPO = Path(__file__).resolve().parents[2]
@@ -135,7 +136,7 @@ def configure(monkeypatch):
         )
         # Settings takes credentials from their own names, which tests lack.
         settings.qubit_bot_token = values.get("qubit_bot_token", QUBIT_TOKEN)
-        monkeypatch.setattr(chat_sender, "get_settings", lambda: settings)
+        monkeypatch.setattr(qubit, "get_settings", lambda: settings)
 
     return _configure
 
@@ -657,10 +658,15 @@ def test_a_missing_token_is_reported_at_startup(values, logged, configure, caplo
     assert messages == ["Qubit is switched on but has no usable token"] * logged
 
 
-def test_the_deployment_carries_the_switch_turned_off():
+def test_the_deployment_carries_valid_settings_and_the_token():
     config = yaml.safe_load((REPO / "k8s/configmap.yaml").read_text())["data"]
     names = ("QUBIT_USER_ID", "QUBIT_SWITCHED_AT", "QUBIT_TEST_CHANNEL_IDS")
-    assert [config[name] for name in names] == ["", "", ""]
+    # Which channels, and whether the switch is on, change with each step; a
+    # value the app refuses to start with must not get as far as a deploy.
+    deployed = Settings(
+        _env_file=None, **{name.lower(): config[name] for name in names}
+    )
+    assert deployed.qubit_user_id == QUBIT_ID
 
     wired = {}
     for path in (REPO / "k8s").glob("*.yaml"):
@@ -671,10 +677,5 @@ def test_the_deployment_carries_the_switch_turned_off():
                 for variable in container.get("env", []):
                     if variable["name"] == "VQ7K2D":
                         wired[path.name] = variable["valueFrom"]["secretKeyRef"]
-    assert wired == {
-        "deploy-bot.yaml": {
-            "name": "smarter-dev-secrets",
-            "key": "vq7k2d",
-            "optional": True,
-        }
-    }
+    secret = {"name": "smarter-dev-secrets", "key": "vq7k2d", "optional": True}
+    assert wired == {"deploy-bot.yaml": secret, "deploy-worker.yaml": secret}

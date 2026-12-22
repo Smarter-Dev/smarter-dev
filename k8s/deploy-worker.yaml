@@ -133,6 +133,14 @@ spec:
                         name: smarter-dev-secrets
                         key: fhi1ot
                         optional: false
+                  # Qubit's token, for the handlers it posts for. Optional:
+                  # unused until QUBIT_SWITCHED_AT or QUBIT_TEST_CHANNEL_IDS is set.
+                  - name: VQ7K2D
+                    valueFrom:
+                      secretKeyRef:
+                        name: smarter-dev-secrets
+                        key: vq7k2d
+                        optional: true
                   - name: GITHUB_CLIENT_ID
                     valueFrom:
                       secretKeyRef:

@@ -41,7 +41,8 @@ data:
   PROACTIVE_SKIM_MODEL: "claude-haiku-5-5"
 
   # Qubit, the chat bot's second Discord app (#595). Empty: one bot, as before.
-  # The bot and proactive-agent both read these at startup.
+  # The bot, the agent worker (channel handlers) and proactive-agent read these
+  # at startup. "Chat" below includes the handlers members make with it.
   # QUBIT_USER_ID: recognise Qubit as the bot. Set it first and keep it.
   # QUBIT_TEST_CHANNEL_IDS: comma-separated channels where chat posts as Qubit.
   # Now: the staff-only #bot-messaging.
