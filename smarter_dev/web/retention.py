@@ -127,7 +127,6 @@ from smarter_dev.web.models import (
 )
 from smarter_dev.shared.message_content import redact_model_message_parts
 from smarter_dev.shared.message_content import redact_turn_decision
-from smarter_dev.web.wake_schedule import CATCH_UP_WINDOW
 
 logger = logging.getLogger(__name__)
 
@@ -372,18 +371,6 @@ UNOWNED_NOTE_MAX = timedelta(days=2)
 
 def _guild_ids(name: str) -> set[str]:
     return {v.strip() for v in os.getenv(name, "").split(",") if v.strip()}
-
-
-async def delete_expired_wake_series(
-    session: AsyncSession, cutoff: datetime, now: datetime
-) -> int:
-    """Bound note retention even with no worker or ownership configuration."""
-    result = await session.execute(
-        delete(ProactiveScheduledWake).where(
-            ProactiveScheduledWake.repeat_until < now - CATCH_UP_WINDOW
-        )
-    )
-    return result.rowcount or 0
 
 
 async def delete_unowned_memory_notes(
@@ -798,7 +785,6 @@ SCRUBBERS: dict[str, Any] = {
     "chat_agent_errors": scrub_chat_agent_errors,
     "forum_agent_responses": scrub_forum_agent_responses,
     "moderation_actions": scrub_moderation_actions,
-    "expired_wake_series": delete_expired_wake_series,
     "unowned_memory_notes": delete_unowned_memory_notes,
     "spam_ring_incidents": delete_spam_ring_incidents,
     "moderation_incident_entries": prune_moderation_incident_entries,

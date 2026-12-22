@@ -51,7 +51,7 @@ async def test_postgres_upgrade_concurrent_cap_finish_and_downgrade(monkeypatch)
         async with maker() as db:
             try:
                 return await controller.schedule.fn(
-                    None, db, GUILD, wakes.Schedule(**SERIES)
+                    None, db, GUILD, wakes.Schedule(**SERIES, repeat_count=2**63 - 1)
                 )
             except BotApiException as exc:
                 assert exc.status_code == 409
@@ -92,7 +92,7 @@ async def test_postgres_upgrade_concurrent_cap_finish_and_downgrade(monkeypatch)
                 await conn.run_sync(migrate, "19d370c66931", "downgrade")
         async with maker() as db:
             pending = await db.get(wakes.Wake, row.id)
-            assert pending.runs_left == 99 and pending.attempts == 0
+            assert pending.runs_left == 2**63 - 2 and pending.attempts == 0
             assert await controller.cancel.fn(None, db, GUILD, row.id)
         async with engine.begin() as conn:
             await conn.run_sync(migrate, "19d370c66931", "downgrade")
@@ -108,7 +108,7 @@ async def test_postgres_upgrade_concurrent_cap_finish_and_downgrade(monkeypatch)
                 )
             ).keys()
             assert not {
-                "repeat_until",
+                "first_due_at",
                 "run_id",
                 "repeat_every_seconds",
                 "runs_left",

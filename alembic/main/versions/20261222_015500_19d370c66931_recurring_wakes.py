@@ -14,9 +14,9 @@ TABLE = "proactive_scheduled_wakes"
 
 def upgrade() -> None:
     op.add_column(TABLE, sa.Column("repeat_every_seconds", sa.Integer()))
-    op.add_column(TABLE, sa.Column("runs_left", sa.Integer()))
+    op.add_column(TABLE, sa.Column("runs_left", sa.BigInteger()))
     op.add_column(TABLE, sa.Column("run_id", sa.Uuid()))
-    op.add_column(TABLE, sa.Column("repeat_until", sa.DateTime(timezone=True)))
+    op.add_column(TABLE, sa.Column("first_due_at", sa.DateTime(timezone=True)))
 
 
 def downgrade() -> None:
@@ -26,5 +26,5 @@ def downgrade() -> None:
         )
     ):
         raise RuntimeError("Drain or cancel recurring wakes before downgrade")
-    for column in ("repeat_until", "run_id", "runs_left", "repeat_every_seconds"):
+    for column in ("first_due_at", "run_id", "runs_left", "repeat_every_seconds"):
         op.drop_column(TABLE, column)

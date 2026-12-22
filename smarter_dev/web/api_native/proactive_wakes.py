@@ -32,15 +32,14 @@ from smarter_dev.web.chat_agent_public import blocked_member_names
 from smarter_dev.web.crud import lock_guild_memory
 from smarter_dev.web.models import ProactiveScheduledWake as Wake
 from smarter_dev.web.privacy_gate import load_gate
+from smarter_dev.web.wake_schedule import BIGINT_MAX
 from smarter_dev.web.wake_schedule import CATCH_UP_WINDOW
 from smarter_dev.web.wake_schedule import LEASE
 from smarter_dev.web.wake_schedule import LIMIT
 from smarter_dev.web.wake_schedule import MAX_ATTEMPTS
 from smarter_dev.web.wake_schedule import MAX_INTERVAL
-from smarter_dev.web.wake_schedule import MAX_RUNS
 from smarter_dev.web.wake_schedule import MIN_INTERVAL
 from smarter_dev.web.wake_schedule import PAGE_GUILDS
-from smarter_dev.web.wake_schedule import SERIES_LIFETIME
 
 
 def now() -> datetime:
@@ -56,7 +55,7 @@ class Schedule(BaseModel):
     repeat_every_seconds: int | None = Field(
         default=None, strict=True, ge=MIN_INTERVAL, le=MAX_INTERVAL
     )
-    repeat_count: int | None = Field(default=None, strict=True, ge=1, le=MAX_RUNS)
+    repeat_count: int | None = Field(default=None, strict=True, ge=1)
 
     @field_validator("repeat_every_seconds", "repeat_count", mode="before")
     @classmethod
@@ -67,6 +66,11 @@ class Schedule(BaseModel):
         return value
 
     def due(self, start: datetime) -> datetime:
+        if self.repeat_count is not None and self.repeat_count > BIGINT_MAX:
+            raise plain_error(
+                400,
+                f"repeat_count exceeds storage capacity ({BIGINT_MAX}). Omit it to repeat until cancelled.",
+            )
         if self.repeat_count is not None and self.repeat_every_seconds is None:
             raise plain_error(400, "repeat_count requires repeat_every_seconds.")
         if (self.at is None) == (self.delay_seconds is None):
@@ -101,8 +105,14 @@ class Reminder(Due):
 
 class RecurringReminder(Reminder):
     repeat_every_seconds: int
-    runs_left: int
+    runs_left: int | None
     run_id: UUID
+    first_due_at: datetime
+
+    @field_validator("first_due_at")
+    @classmethod
+    def first_as_utc(cls, value: datetime) -> datetime:
+        return cls.as_utc(value)
 
 
 def next_slot(row: Wake, moment: datetime) -> datetime:
@@ -112,19 +122,13 @@ def next_slot(row: Wake, moment: datetime) -> datetime:
     return due + max(1, (moment - due) // interval + 1) * interval
 
 
-def describe(row: Wake, moment: datetime) -> Reminder:
-    if row.run_id is None:
-        return Reminder.model_validate(row)
-    result = RecurringReminder.model_validate(row)
-    # Include this run even when it is delivered after the deadline.
-    future = Reminder.as_utc(row.repeat_until) - next_slot(row, moment)
-    slots = max(0, 1 + future // timedelta(seconds=row.repeat_every_seconds))
-    result.runs_left = min(result.runs_left, 1 + slots)
-    return result
+def describe(row: Wake) -> Reminder:
+    model = Reminder if row.run_id is None else RecurringReminder
+    return model.model_validate(row)
 
 
 async def visible(
-    session: AsyncSession, guild_id: str, rows: Sequence[Wake], moment: datetime
+    session: AsyncSession, guild_id: str, rows: Sequence[Wake]
 ) -> list[Reminder]:
     """Recheck on every read, including a retry following an opt-out."""
     if not rows:
@@ -132,22 +136,17 @@ async def visible(
     gate = await load_gate(session)
     names = await blocked_member_names(session, gate, guild_id, *(r.note for r in rows))
     return [
-        describe(row, moment)
+        describe(row)
         for row in rows
         if not gate.carries_blocked_member(row.note, names)
     ]
 
 
-def included(moment: datetime, recurring: bool):
-    if not recurring:
-        return Wake.run_id.is_(None)
-    return or_(Wake.run_id.is_(None), Wake.repeat_until >= moment - CATCH_UP_WINDOW)
-
-
 def available(moment: datetime, recurring: bool):
+    # Only one-time reminders age out. Legacy workers cannot claim series.
     return (
         or_(Wake.due_at >= moment - CATCH_UP_WINDOW, Wake.run_id.is_not(None)),
-        included(moment, recurring),
+        True if recurring else Wake.run_id.is_(None),
         Wake.due_at <= moment,
         Wake.error.is_(None),
         or_(Wake.claimed_until.is_(None), Wake.claimed_until <= moment),
@@ -159,16 +158,13 @@ async def settle(
 ) -> None:
     """Caller holds the row lock until commit. Never insert a replacement."""
     if row.run_id is not None:
-        if Reminder.as_utc(row.repeat_until) < moment - CATCH_UP_WINDOW:
+        if not await visible(session, row.guild_id, [row]):
             await session.delete(row)
             return
-        if not await visible(session, row.guild_id, [row], moment):
-            await session.delete(row)
-            return
-        due = next_slot(row, moment)
-        if row.runs_left > 1 and due <= Reminder.as_utc(row.repeat_until):
-            row.due_at = due
-            row.runs_left -= 1
+        if row.runs_left is None or row.runs_left > 1:
+            row.due_at = next_slot(row, moment)
+            if row.runs_left is not None:
+                row.runs_left -= 1
             row.run_id = uuid4()
             row.claimed_until = None
             row.attempts = 0
@@ -179,7 +175,7 @@ async def settle(
         # Never keep prompt material, exception messages or Discord ids.
         row.error = error
         row.note = row.guild_id = row.channel_id = None
-        row.claimed_until = row.run_id = row.repeat_until = None
+        row.claimed_until = row.run_id = row.first_due_at = None
         row.repeat_every_seconds = row.runs_left = None
         row.updated_at = moment
 
@@ -211,16 +207,16 @@ class ProactiveWakesController(Controller):
         )
         if data.repeat_every_seconds is not None:
             row.repeat_every_seconds = data.repeat_every_seconds
-            row.runs_left = data.repeat_count or MAX_RUNS
+            row.runs_left = data.repeat_count
             row.run_id = uuid4()
-            row.repeat_until = moment + SERIES_LIFETIME
+            row.first_due_at = row.due_at
         gate = await load_gate(db_session)
         names = await blocked_member_names(db_session, gate, guild_id, data.note)
         if gate.carries_blocked_member(data.note, names):
             raise plain_error(403, "This reminder is about someone who opted out.")
         db_session.add(row)
         await db_session.flush()
-        result = describe(row, moment)
+        result = describe(row)
         await db_session.commit()
         return result
 
@@ -228,18 +224,17 @@ class ProactiveWakesController(Controller):
     async def pending(
         self, db_session: AsyncSession, guild_id: str, recurring: bool = False
     ) -> list[Reminder]:
-        moment = now()
         rows = (
             await db_session.scalars(
                 select(Wake)
                 .where(
                     Wake.guild_id == guild_id,
-                    included(moment, recurring),
+                    True if recurring else Wake.run_id.is_(None),
                 )
                 .order_by(Wake.due_at, Wake.id)
             )
         ).all()
-        return await visible(db_session, guild_id, rows, moment)
+        return await visible(db_session, guild_id, rows)
 
     @http_delete(
         "/guilds/{guild_id:str}/{wake_id:uuid}", guards=BOT_API_GUARDS, status_code=200
@@ -265,16 +260,11 @@ class ProactiveWakesController(Controller):
             await db_session.execute(
                 delete(Wake).where(
                     Wake.error.is_(None),
-                    or_(
-                        (
-                            Wake.run_id.is_(None)
-                            & (Wake.due_at < moment - CATCH_UP_WINDOW)
-                        ),
-                        Wake.repeat_until < moment - CATCH_UP_WINDOW,
-                    ),
+                    Wake.run_id.is_(None),
+                    Wake.due_at < moment - CATCH_UP_WINDOW,
                 )
             )
-            # Expired series wait through a worker rollback just like other
+            # Expired third leases wait through a worker rollback just like other
             # due series. A concurrent finish may already hold the row lock.
             expired = await db_session.scalars(
                 select(Wake)
@@ -339,17 +329,8 @@ class ProactiveWakesController(Controller):
             .execution_options(populate_existing=True, synchronize_session=False)
         )
         if row is None:
-            # A stale discovery page can arrive after the final grace period.
-            await db_session.execute(
-                delete(Wake).where(
-                    Wake.guild_id == guild_id,
-                    Wake.id == wake_id,
-                    Wake.repeat_until < moment - CATCH_UP_WINDOW,
-                )
-            )
-            await db_session.commit()
             return None
-        allowed = await visible(db_session, guild_id, [row], moment)
+        allowed = await visible(db_session, guild_id, [row])
         if not allowed:
             await db_session.delete(row)
         await db_session.commit()
