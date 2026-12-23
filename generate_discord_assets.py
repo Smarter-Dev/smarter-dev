@@ -1283,18 +1283,13 @@ NY_BANNER_GLYPH_TOP = 190
 NY_BANNER_2027 = (480, 360, 72)  # centre x, top, height
 # (x, y, radius, colour) of each firework
 NY_BANNER_BURSTS = [
-    (826, 108, 62, NY_GOLD), (150, 160, 52, CYAN), (640, 62, 46, CYAN),
-    (330, 70, 34, NY_PALE_GOLD), (884, 318, 68, CYAN), (100, 372, 66, NY_GOLD),
-    (712, 236, 46, NY_PALE_GOLD), (262, 290, 40, NY_GOLD), (760, 452, 52, NY_GOLD),
-    (222, 468, 46, CYAN),
+    (828, 112, 56, NY_GOLD), (150, 160, 46, CYAN), (868, 366, 54, CYAN),
+    (112, 392, 52, NY_GOLD), (640, 66, 34, CYAN),
 ]
 # (x, y, colour, length) of each rocket still climbing: where its head is
 NY_BANNER_STREAKS = [
-    (44, 66, NY_GOLD, 220), (236, 40, CYAN, 180), (478, 44, NY_GOLD, 150),
-    (548, 138, CYAN, 140), (738, 28, NY_PALE_GOLD, 170), (932, 36, CYAN, 210),
-    (938, 190, NY_GOLD, 190), (52, 236, CYAN, 180), (318, 196, CYAN, 130),
-    (652, 330, CYAN, 190), (326, 430, NY_PALE_GOLD, 130), (622, 442, NY_GOLD, 140),
-    (912, 438, NY_PALE_GOLD, 120), (34, 478, CYAN, 100),
+    (320, 58, NY_GOLD, 170), (930, 214, NY_PALE_GOLD, 150), (48, 262, CYAN, 160),
+    (712, 262, NY_GOLD, 140), (262, 330, CYAN, 130),
 ]
 
 
