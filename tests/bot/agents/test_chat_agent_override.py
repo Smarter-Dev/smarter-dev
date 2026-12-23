@@ -86,8 +86,8 @@ def test_resolved_reasoning_level_falls_back_to_model_default():
 
 
 def test_resolved_reasoning_level_none_for_model_without_knob():
-    # Gemma 4 31B has no reasoning ladder -> always None.
-    assert resolved_reasoning_level("google/gemma-4-31b-it", "high") is None
+    # Kimi K3 has no reasoning ladder -> always None.
+    assert resolved_reasoning_level("moonshotai/kimi-k3", "high") is None
 
 
 def test_resolved_reasoning_level_none_for_adhoc_model():

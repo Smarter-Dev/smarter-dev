@@ -20,10 +20,11 @@ from smarter_dev.shared.model_catalog import models_by_family
 from smarter_dev.shared.model_catalog import parse_reasoning_level
 from smarter_dev.shared.model_catalog import resolve_reasoning_level
 from smarter_dev.shared.model_catalog import successor_key
+from smarter_dev.web.llm_pricing import price_rates_for_model
 
 # Open-weights families. Every open-weight catalog model is served via
 # OpenRouter.
-_OPEN_WEIGHTS_FAMILIES = {"Kimi", "GLM", "DeepSeek", "Gemma", "Qwen", "MiniMax"}
+_OPEN_WEIGHTS_FAMILIES = {"Kimi", "GLM", "DeepSeek", "Qwen", "MiniMax"}
 _OPEN_WEIGHTS_PROVIDERS = {ModelProvider.OPENROUTER}
 
 
@@ -79,10 +80,36 @@ def test_resolve_reasoning_level_clamps_unsupported_to_nearest():
 
 
 def test_resolve_reasoning_level_none_for_models_without_reasoning():
-    gemma = get_model("gemma-4-31b")
-    assert gemma.supports_reasoning is False
-    assert resolve_reasoning_level(gemma, ReasoningLevel.HIGH) is None
-    assert resolve_reasoning_level(gemma, None) is None
+    kimi = get_model("kimi-k3")
+    assert kimi.supports_reasoning is False
+    assert resolve_reasoning_level(kimi, ReasoningLevel.HIGH) is None
+    assert resolve_reasoning_level(kimi, None) is None
+
+
+def test_gemma_is_retired_onto_deepseek_v4_flash():
+    # #615 (2026-12-23): the whole family left. Only administrator settings
+    # read through the successor; channel pins stop until an admin repins.
+    assert get_model("gemma-4-31b") is None
+    assert "Gemma" not in MODEL_FAMILIES
+    assert successor_key("gemma-4-31b") == "deepseek-v4"
+
+
+def test_deepseek_v4_pro_routes_to_fp8_under_its_recorded_price():
+    # #615: the old $0.60/$1.20 ceiling refused every request once prices rose.
+    model = get_model("deepseek-v4-pro")
+    assert model.openrouter_routing.as_provider_block() == {
+        "quantizations": ["fp8"],
+        "max_price": {"prompt": 0.90, "completion": 1.70},
+    }
+
+
+@pytest.mark.parametrize("key", ["deepseek-v4-pro", "mistral-large-4"])
+def test_price_ceiling_equals_the_metered_rate(key):
+    model = get_model(key)
+    rates = price_rates_for_model(model.model_id)
+    routing = model.openrouter_routing
+    assert float(rates.input_mtok) == routing.max_price_input_mtok
+    assert float(rates.output_mtok) == routing.max_price_output_mtok
 
 
 def test_gemini_lineup_is_the_gemini_4_models_and_flash_lite():
@@ -416,10 +443,10 @@ def test_mistral_large_4_routes_through_openrouter_with_verified_capabilities():
     # Weights unpublished until 2026-10-27: structured output stays on tool
     # calls, not prompted JSON.
     assert model.needs_prompted_output is False
-    # Ceiling at the discounted rate llm_pricing meters, so the end of
-    # OpenRouter's launch discount refuses requests instead of under-billing.
+    # Ceiling at the rate llm_pricing meters, so a price rise refuses requests
+    # instead of under-billing.
     assert model.openrouter_routing.as_provider_block() == {
-        "max_price": {"prompt": 0.68, "completion": 2.09}
+        "max_price": {"prompt": 0.70, "completion": 2.10}
     }
     assert [m.key for m in MODEL_CATALOG if m.family == "Mistral"] == [
         "mistral-large-4"
@@ -485,12 +512,11 @@ def test_prompted_output_follows_the_model_not_the_endpoint():
     """Open weights need prompted JSON wherever they are served.
 
     Regression guard for the 2026-08-13 moves: gating on provider alone meant
-    Gemma/GLM/DeepSeek silently lost PromptedOutput the moment they moved to
+    GLM/DeepSeek silently lost PromptedOutput the moment they moved to
     OpenRouter, while Grok — which shares that provider and DOES handle
     native tool output — must not be forced onto it.
     """
     for key in (
-        "gemma-4-31b",
         "glm-5-3-flash",
         "deepseek-v4",
         "qwen3-6-plus",

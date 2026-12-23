@@ -801,6 +801,56 @@ class TestExceptionTrace:
             trace = exception_trace(error)
         assert "ValueError" not in trace
 
+    @staticmethod
+    def _routing_error(body: object) -> BaseException:
+        from pydantic_ai.exceptions import ModelHTTPError
+
+        return _raised(ModelHTTPError(status_code=404, model_name="m", body=body))
+
+    def test_a_known_openrouter_routing_step_is_named(self):
+        # The body OpenRouter returned on 2026-12-23.
+        trace = exception_trace(
+            self._routing_error(
+                {
+                    "message": "No endpoints found; what someone said",
+                    "code": 404,
+                    "metadata": {
+                        "routing_funnel": [{"step": "what someone said"}],
+                        "failed_routing_step": "Filter by Max Price",
+                    },
+                }
+            )
+        )
+        assert trace.endswith(
+            f"ModelHTTPError: {MESSAGE_CONTENT_PLACEHOLDER}"
+            " (OpenRouter routing refused: Filter by Max Price)\n"
+        )
+        assert "what someone said" not in trace
+
+    @pytest.mark.parametrize(
+        "step",
+        [
+            "what someone said",
+            "Filter by Max Price what someone said",
+            ["what someone said"],
+            None,
+        ],
+    )
+    def test_an_unknown_routing_step_is_reported_without_its_text(self, step):
+        trace = exception_trace(
+            self._routing_error({"metadata": {"failed_routing_step": step}})
+        )
+        assert trace.endswith(" (OpenRouter routing refused: unrecognised step)\n")
+        assert "what someone said" not in trace
+
+    @pytest.mark.parametrize(
+        "body",
+        [None, "what someone said", {"metadata": "what someone said"}, {"metadata": {}}],
+    )
+    def test_other_provider_bodies_add_nothing(self, body):
+        trace = exception_trace(self._routing_error(body))
+        assert trace.endswith(f"ModelHTTPError: {MESSAGE_CONTENT_PLACEHOLDER}\n")
+
 
 
 def turn_decision_dump() -> dict:

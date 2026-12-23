@@ -106,7 +106,7 @@ async def test_upsert_bumps_the_revision_in_the_statement(db_session):
         guild_id=_GUILD,
         content="night two",
         notes_consumed=9,
-        model_name="gemma-4-31b",
+        model_name="kimi-k3",
         dreamed_at=_MIDNIGHT + timedelta(days=1),
     )
     await db_session.commit()
@@ -114,7 +114,7 @@ async def test_upsert_bumps_the_revision_in_the_statement(db_session):
     assert second.revision == 2
     assert second.content == "night two"
     assert second.notes_consumed == 9
-    assert second.model_name == "gemma-4-31b"
+    assert second.model_name == "kimi-k3"
     rows = (await db_session.scalars(select(ChatAgentGuildMemory))).all()
     assert len(rows) == 1  # still exactly one row per guild
 

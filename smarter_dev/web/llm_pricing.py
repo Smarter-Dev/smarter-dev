@@ -736,16 +736,15 @@ _OPENROUTER_PRICES: dict[str, types.ModelPrice] = {
         cache_read_mtok=Decimal("0.01"),
         cache_write_mtok=Decimal("0.125"),
     ),
-    # Mistral Large 4, added 2026-10-06. Read from GET
-    # https://openrouter.ai/api/v1/models and its /endpoints on 2026-10-06:
-    # Mistral's only endpoint quotes $0.68/$2.09 and $0.07 cache reads, which
-    # is Mistral's $1.36/$4.18 at OpenRouter's 50% launch discount. This
-    # records what OpenRouter bills today, and the catalog's routing ceiling
-    # matches it; when the discount ends, update both together. No cache-write
+    # Mistral Large 4, added 2026-10-06. Read from OpenRouter's /endpoints on
+    # 2026-12-23: Mistral's only endpoint quotes $0.70/$2.10 and $0.07 cache
+    # reads (it launched at $0.68/$2.09). This records what OpenRouter bills
+    # today, and the catalog's routing ceiling matches it; when the price
+    # moves, update both together. No cache-write
     # rate and no long-context tier across the 512K window.
     "mistralai/mistral-large-4-0": types.ModelPrice(
-        input_mtok=Decimal("0.68"),
-        output_mtok=Decimal("2.09"),
+        input_mtok=Decimal("0.70"),
+        output_mtok=Decimal("2.10"),
         cache_read_mtok=Decimal("0.07"),
     ),
     # Qwen3.8 2.4T A95B. Every OpenRouter endpoint quotes the same rate, so
@@ -769,7 +768,8 @@ _OPENROUTER_PRICES: dict[str, types.ModelPrice] = {
     # rate regardless. The durable fix is to read the exact per-call figure that
     # OpenRouter already returns on ``usage.cost`` instead of inferring it here.
     #
-    # Gemma: bf16 pool, sampled across open-inference/coreweave/venice/novita
+    # Gemma 4 31B, retired from the catalog 2026-12-23 and kept for historical
+    # rows: bf16 pool, sampled across open-inference/coreweave/venice/novita
     # ($0.08-$0.14 in, $0.34-$0.40 out). Priced mid-pool. Still under DO's
     # $0.18/$0.50, which was undeclared precision.
     "google/gemma-4-31b-it": types.ModelPrice(
@@ -810,13 +810,15 @@ _OPENROUTER_PRICES: dict[str, types.ModelPrice] = {
         output_mtok=Decimal("0.50"),
         cache_read_mtok=Decimal("0.03"),
     ),
-    # DeepSeek V4 Pro: baidu/fp8 served 5 of 6, streamlake/fp8 the other one,
-    # never the authors' endpoint. Priced at baidu's rate. Against Zen's
-    # $1.74/$3.48 for the same model this is a quarter of the cost.
+    # DeepSeek V4 Pro: the catalog's price ceiling, siliconflow/fp8's rate
+    # (/endpoints, 2026-12-23). baidu/fp8 bills a little less ($0.755/$1.511 and
+    # a floating discount), so this can overstate a turn but never understate
+    # it. Was $0.4225/$0.845 until 2026-12-23; costs are stored per turn, so
+    # earlier turns keep the rate they were recorded at.
     "deepseek/deepseek-v4-pro": types.ModelPrice(
-        input_mtok=Decimal("0.4225"),
-        output_mtok=Decimal("0.845"),
-        cache_read_mtok=Decimal("0.035"),
+        input_mtok=Decimal("0.90"),
+        output_mtok=Decimal("1.70"),
+        cache_read_mtok=Decimal("0.08"),
     ),
     # DeepSeek V4 Flash: streamlake/fp8 served 6 of 6, never the authors' own
     # endpoint — consistent with DeepSeek rate-limiting heavy callers. So the

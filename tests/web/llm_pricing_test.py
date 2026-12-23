@@ -269,11 +269,10 @@ class TestOpenRouterPricing:
         assert rates.output_mtok == Decimal("0.50")
 
     def test_mistral_large_4_rates(self):
-        # OpenRouter bills $0.68/$2.09 per M at its 50% launch discount
-        # (2026-10-06).
+        # OpenRouter bills $0.70/$2.10 per M (2026-12-23).
         assert calc_cost(
             1_000_000, 1_000_000, "openrouter:mistralai/mistral-large-4-0"
-        ) == Decimal("2.77")
+        ) == Decimal("2.80")
 
     def test_mistral_large_4_cache_rate(self):
         cost = calc_session_cost(
@@ -283,8 +282,14 @@ class TestOpenRouterPricing:
             cache_write_tokens=0,
             model_name="openrouter:mistralai/mistral-large-4-0",
         )
-        # 500K uncached at $0.68/M + 500K cached reads at $0.07/M.
-        assert cost == Decimal("0.375")
+        # 500K uncached at $0.70/M + 500K cached reads at $0.07/M.
+        assert cost == Decimal("0.385")
+
+    def test_deepseek_v4_pro_rates(self):
+        # The routing ceiling, $0.90/$1.70 per M (2026-12-23).
+        assert calc_cost(
+            1_000_000, 1_000_000, "openrouter:deepseek/deepseek-v4-pro"
+        ) == Decimal("2.60")
 
     def test_mistral_large_4_has_no_long_context_tier(self, caplog):
         with caplog.at_level(logging.WARNING, logger="smarter_dev.web.llm_pricing"):
@@ -294,7 +299,7 @@ class TestOpenRouterPricing:
                 "openrouter:mistralai/mistral-large-4-0",
                 per_request=True,
             )
-        assert cost == Decimal("0.34")
+        assert cost == Decimal("0.35")
         assert "priced at the base rate" not in caplog.text
 
     def test_author_precision_routes_priced_at_their_measured_endpoint(self):

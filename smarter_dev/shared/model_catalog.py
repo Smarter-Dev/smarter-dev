@@ -150,7 +150,7 @@ class CatalogModel:
         model_id: Exact id passed to the provider SDK / sent as the ``model``
             field on the wire.
         reasoning_levels: The reasoning levels this model supports, ascending.
-            Empty means the model has no reasoning knob (e.g. Gemma, Kimi K2).
+            Empty means the model has no reasoning knob (e.g. Kimi K3).
         default_reasoning: The level applied when the channel override does not
             pin one; ``None`` for models with no reasoning knob.
     """
@@ -219,7 +219,7 @@ class CatalogModel:
 # a precision/quantization question can even be asked about — a proprietary
 # model has exactly one build, served by its owner.
 OPEN_WEIGHT_FAMILIES: frozenset[str] = frozenset(
-    {"Kimi", "GLM", "DeepSeek", "Gemma", "Qwen", "MiniMax"}
+    {"Kimi", "GLM", "DeepSeek", "Qwen", "MiniMax"}
 )
 
 
@@ -228,7 +228,6 @@ MODEL_FAMILIES: tuple[str, ...] = (
     "Kimi",
     "GLM",
     "DeepSeek",
-    "Gemma",
     "Qwen",
     "MiniMax",
     "Gemini",
@@ -248,7 +247,6 @@ MODEL_VENDORS: dict[str, str] = {
     "Kimi": "Moonshot",
     "GLM": "Zhipu",
     "DeepSeek": "DeepSeek",
-    "Gemma": "Google",
     "Qwen": "Alibaba",
     "MiniMax": "MiniMax",
     "Gemini": "Google",
@@ -335,25 +333,8 @@ MODEL_CATALOG: tuple[CatalogModel, ...] = (
     # Kimi K2.6 was retired here on 2026-08-02 — Kimi K3 on Zen supersedes it,
     # and the freed slot went to Grok 4.5. Its pricing and provider mapping are
     # deliberately retained (llm_pricing, usage_invoice) for historical rows.
-    # Gemma left Digital Ocean on 2026-08-13. Google publishes Gemma as bf16
-    # weights and serves no endpoint of its own, so bf16 IS the reference build
-    # and OpenRouter carries four of them — the cheapest (open-inference, at
-    # $0.08/$0.35) undercuts DO's undeclared $0.18/$0.50 outright. Precision
-    # floor rather than a pin: open-inference sat at 92.7% 30-day uptime, and
-    # the filter lets routing fail over to coreweave/venice/novita bf16 without
-    # ever dropping to the fp4 endpoints that share this model id.
-    CatalogModel(
-        key="gemma-4-31b",
-        label="Gemma 4 31B",
-        family="Gemma",
-        provider=ModelProvider.OPENROUTER,
-        model_id="google/gemma-4-31b-it",
-        openrouter_routing=OpenRouterRouting(
-            quantizations=("bf16",),
-            max_price_input_mtok=0.14,
-            max_price_output_mtok=0.40,
-        ),
-    ),
+    # Gemma 4 31B, the last Gemma, was retired on 2026-12-23 (#615). Its prices
+    # and provider mapping stay (llm_pricing, usage_invoice) for historical rows.
     # Qwen3.5 397B moved from DigitalOcean inference to OpenRouter when DO
     # inference was dropped as a provider (#484). The key is unchanged, so
     # saved selections keep working with no migration. OpenRouter lists it at
@@ -467,12 +448,14 @@ MODEL_CATALOG: tuple[CatalogModel, ...] = (
             max_price_output_mtok=0.50,
         ),
     ),
-    # DeepSeek V4 Pro, added 2026-08-13 into the slot 3.1 Flash Lite vacated.
-    # Same routing shape as Flash below and for the same measured reason: the
-    # authors' own endpoint never actually takes our traffic, so plan around
-    # what does. Sampling put baidu/fp8 on 5 of 6 requests at $0.4225/$0.845 —
-    # half what Digital Ocean charges and a QUARTER of Zen's $1.74/$3.48, which
-    # is priced to shed demand while Zen is compute-starved on this model.
+    # DeepSeek V4 Pro. OpenRouter no longer lists the authors' own endpoint, so
+    # there is no order to prefer. Read from the /endpoints API on 2026-12-23,
+    # when every provider had risen past the old $0.60/$1.20 ceiling and all
+    # requests were refused with a 404: baidu/fp8 $0.755/$1.511 (a floating
+    # discount), siliconflow/fp8 $0.90/$1.70, the next fp8 endpoint $1.04/$2.08.
+    # The ceiling is siliconflow's rate, so baidu has a fallback. The fp8 filter
+    # drops relace/fp4, which costs the same as baidu for a lower-precision
+    # build. llm_pricing records the ceiling rate: move both together.
     # 1M context; text-only, so no vision.
     CatalogModel(
         key="deepseek-v4-pro",
@@ -484,9 +467,9 @@ MODEL_CATALOG: tuple[CatalogModel, ...] = (
         reasoning_levels=_OPEN_EFFORT,
         default_reasoning=ReasoningLevel.MEDIUM,
         openrouter_routing=OpenRouterRouting(
-            order=("deepseek",),
-            max_price_input_mtok=0.60,
-            max_price_output_mtok=1.20,
+            quantizations=("fp8",),
+            max_price_input_mtok=0.90,
+            max_price_output_mtok=1.70,
         ),
     ),
     # DeepSeek left Zen on 2026-08-13 for the authors' own endpoint. This one is
@@ -773,11 +756,12 @@ MODEL_CATALOG: tuple[CatalogModel, ...] = (
     # context, 256K output, text+image input, tools with tool_choice
     # "required", structured outputs, and no reasoning parameter, so no
     # reasoning knob. Mistral's own endpoint is the only one. It lists at
-    # $0.68/$2.09 with a 50% launch discount against Mistral's $1.36/$4.18. The
-    # ceiling sits at the discounted rate llm_pricing records, because usage is
-    # metered from that table: a higher ceiling would let the end of the
-    # discount bill at twice the metered rate. When the discount ends, routing
-    # refuses the model until this ceiling and the price row move together.
+    # $0.70/$2.10 (2026-12-23; $0.68/$2.09 at launch, and that ceiling refused
+    # every request once the price rose). The ceiling equals the rate
+    # llm_pricing records, because usage is metered from that table: a higher
+    # ceiling would let a price rise bill above the metered rate. When the
+    # price rises again, routing refuses the model until this ceiling and the
+    # price row move together.
     # Mistral publishes the weights on 2026-10-27. Until then it is not an open
     # weight family; when third-party endpoints appear, revisit the routing and
     # OPEN_WEIGHT_FAMILIES.
@@ -791,8 +775,8 @@ MODEL_CATALOG: tuple[CatalogModel, ...] = (
         context_window=524_288,
         max_output_tokens=262_144,
         openrouter_routing=OpenRouterRouting(
-            max_price_input_mtok=0.68,
-            max_price_output_mtok=2.09,
+            max_price_input_mtok=0.70,
+            max_price_output_mtok=2.10,
         ),
     ),
 )
@@ -854,6 +838,8 @@ RETIRED_SUCCESSORS: dict[str, str] = {
     "gemini-3-8-flash": "gemini-4-hydrogen",
     "gemini-3-1-pro": "gemini-4-neon",
     "gemini-4-argon": "gemini-4-carbon",
+    # 2026-12-23 (#615): Gemma 4 31B -> the nearest-priced open-weight model.
+    "gemma-4-31b": "deepseek-v4",
 }
 
 

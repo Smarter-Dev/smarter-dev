@@ -293,7 +293,7 @@ async def test_two_stage_worker_briefs_writer_writes_and_sends(
         )
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"), fake_redis
     )
 
     with patch(
@@ -315,7 +315,7 @@ async def test_two_stage_worker_briefs_writer_writes_and_sends(
     # The DRAFTER (worker) runs the cheap drafter model; the primary answers as
     # the WRITER, honouring its reasoning level (None here).
     get_worker.assert_called_once_with("gpt-6.1-sol", None)
-    get_writer.assert_called_once_with("google/gemma-4-31b-it", None)
+    get_writer.assert_called_once_with("moonshotai/kimi-k3", None)
     worker_agent.run.assert_awaited_once()
     writer_agent.run.assert_awaited_once()
 
@@ -345,7 +345,7 @@ async def test_two_stage_advertises_primary_answerer_not_drafter(
         return_value=_writer_result(WriterOutput(message="hi"))
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"), fake_redis
     )
 
     with patch(
@@ -364,9 +364,9 @@ async def test_two_stage_advertises_primary_answerer_not_drafter(
         await engine._run_once(first_activation=True)
 
     user_prompt = worker_agent.run.await_args.kwargs["user_prompt"]
-    # Primary (answerer) is Gemma 4 31B; the cheap drafter is GPT-6.1 Sol. The metadata
+    # Primary (answerer) is Kimi K3; the cheap drafter is GPT-6.1 Sol. The metadata
     # advertises the primary answerer, not the drafter running the turn.
-    assert "Gemma 4 31B" in user_prompt
+    assert "Kimi K3 (Moonshot)" in user_prompt
     assert "GPT-6.1 Sol" not in user_prompt
 
 
@@ -395,7 +395,7 @@ async def test_two_stage_persists_combined_token_totals(fake_memory, fake_redis)
         )
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"), fake_redis
     )
 
     persist_turn = AsyncMock()
@@ -452,7 +452,7 @@ async def test_two_stage_overlong_writer_reply_is_fitted(fake_memory, fake_redis
         )
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"), fake_redis
     )
 
     fit_mock = AsyncMock(return_value=FitResult("fitted reply", 0, 0, "summarized"))
@@ -501,7 +501,7 @@ async def test_two_stage_silent_brief_never_calls_writer(fake_memory, fake_redis
         )
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"), fake_redis
     )
 
     with patch(
@@ -545,7 +545,7 @@ async def test_two_stage_reply_is_text_only(fake_memory, fake_redis):
         )
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"),
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"),
         fake_redis,
     )
 
@@ -583,7 +583,7 @@ async def test_two_stage_reply_directly_targets_top_ranked_message(
         return_value=_writer_result(WriterOutput(message="Replying directly."))
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", drafter_model="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", drafter_model="gpt-6-1-sol"), fake_redis
     )
 
     with patch(

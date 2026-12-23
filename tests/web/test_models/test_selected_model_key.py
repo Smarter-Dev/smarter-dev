@@ -162,6 +162,8 @@ def test_migration_successors_match_the_catalog_map():
             "gemini-4-argon": "gemini-4-carbon",
         }
     )
+    # 5c1e8f4a9b27 retired Gemma 4 31B.
+    combined["gemma-4-31b"] = "deepseek-v4"
     assert combined == RETIRED_SUCCESSORS
 
 
@@ -1118,6 +1120,35 @@ def test_argon_downgrade_deletes_only_its_row():
         "DELETE FROM chat_catalog_models WHERE model_key = :key"
     )
     assert statement.compile().params == {"key": "gemini-4-argon"}
+
+
+async def test_gemma_retirement_deletes_only_its_catalog_row(db_session, monkeypatch):
+    from smarter_dev.web.models import ChatCatalogModel
+
+    module = _load_migration("5c1e8f4a9b27")
+    assert module.down_revision == "19d370c66931"
+    db_session.add_all(
+        [
+            _settings(),
+            ChatCatalogModel(model_key="gemma-4-31b", enabled=True, cost_tier="low", sort_order=0),
+            ChatCatalogModel(model_key="deepseek-v4", enabled=True, cost_tier="low", sort_order=1),
+            ChannelModelOverride(guild_id="1", channel_id="2", model_key="gemma-4-31b"),
+        ]
+    )
+    await db_session.commit()
+
+    executed: list = []
+    monkeypatch.setattr(module.op, "execute", executed.append)
+    module.upgrade()
+    for _ in range(2):  # idempotent
+        for statement in executed:
+            await db_session.execute(statement)
+    await db_session.commit()
+
+    assert await _catalog_rows(db_session) == {"deepseek-v4": (True, "low", 1)}
+    # The pin stays: the channel stops with a notice until an admin repins.
+    pin = (await db_session.execute(select(ChannelModelOverride))).scalar_one()
+    assert pin.model_key == "gemma-4-31b"
 
 
 async def test_an_unknown_claude_key_is_refused_even_with_an_enabled_row(db_session):
