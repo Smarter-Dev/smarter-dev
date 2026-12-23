@@ -68,6 +68,21 @@ def test_retired_gemini_flash_and_grok_wire_ids_keep_their_provider():
     assert provider_key_from_model_name("x-ai/grok-4.7") == "openrouter"
 
 
+def test_retired_gemma_keeps_its_provider_and_catalog_identity():
+    # Gemma 4 31B retired on 2026-12-23: old rows carry the OpenRouter id, and
+    # rows from before 2026-08-13 the DigitalOcean one.
+    from smarter_dev.web.api_native.chat_conversations import (
+        _normalized_model_identity,
+    )
+
+    wire = "google/gemma-4-31b-it"
+    assert provider_key_from_model_name(wire) == "openrouter"
+    assert provider_key_from_model_name("gemma-4-31B-it") == "digitalocean"
+    expected = ("openrouter", "gemma-4-31b", wire)
+    assert _normalized_model_identity(wire) == expected
+    assert _normalized_model_identity(f"openrouter:{wire}") == expected
+
+
 def test_retired_claude_wire_ids_keep_their_provider():
     # The Claude family left the catalog on 2026-09-03, so these no longer
     # resolve through MODEL_CATALOG. Settled usage rows still carry the wire

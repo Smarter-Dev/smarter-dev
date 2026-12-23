@@ -77,6 +77,8 @@ _PROVIDER_BY_FLAT_MODEL_ID.setdefault("gemini-3.8-flash", "google")
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("gemini-3.1-pro", "google")
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("gemini-4-argon", "google")
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("x-ai/grok-4.6", "openrouter")
+# Retired on 2026-12-23 (#615): Gemma 4 31B, last served through OpenRouter.
+_PROVIDER_BY_FLAT_MODEL_ID.setdefault("google/gemma-4-31b-it", "openrouter")
 # Retired on 2026-09-29 for GPT-6.1 Sol.
 _PROVIDER_BY_FLAT_MODEL_ID.setdefault("gpt-6-sol", "openai")
 # Retired when GLM/DeepSeek moved to OpenCode Zen and Laguna XS left the catalog:

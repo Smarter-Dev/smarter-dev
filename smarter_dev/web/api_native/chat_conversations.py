@@ -115,7 +115,7 @@ BOT_API_ADMIN_GUARDS = [
 ]
 
 
-# Wire ids a catalog model served under before it moved provider, so a row
+# Wire ids a model served under before it moved provider or retired, so a row
 # reconciled or ingested late keeps the provider that actually billed it.
 _MOVED_WIRE_IDS: dict[str, tuple[str, str]] = {
     # Sonnet and Haiku 5.5 left OpenRouter for the direct API on 2026-10-17.
@@ -126,6 +126,9 @@ _MOVED_WIRE_IDS: dict[str, tuple[str, str]] = {
     "minimax-m3": ("opencode_zen", "minimax-m3"),
     # Qwen3.5 397B moved from DigitalOcean inference to OpenRouter (#484).
     "qwen3.5-397b-a17b": ("digitalocean", "qwen3-5-397b"),
+    # Gemma 4 31B retired on 2026-12-23 (#615); a turn in flight during that
+    # deploy settles after its catalog entry is gone.
+    "google/gemma-4-31b-it": ("openrouter", "gemma-4-31b"),
 }
 
 
