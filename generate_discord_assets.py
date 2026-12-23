@@ -1132,6 +1132,9 @@ NY_STILL_OUTPUT = RESOURCE_DIR / "discord-icon-newyear.png"
 NY_SEED = 2027
 NY_FRAMES = 64            # 6.4 s loop at ICON_FPS
 NY_BURST_FRAMES = 22
+# Discord shows frame one as the still picture, so the loop starts where two
+# bursts are bright and no rocket crosses the year
+NY_FIRST_FRAME = 53
 NY_TRAIL_PX = 80
 NY_GLYPH_H = 100          # logo glyph height and top edge
 NY_GLYPH_TOP = 58
@@ -1277,7 +1280,7 @@ def generate_newyear():
         bursts = []
         for i, (_x, _y, radius, color) in enumerate(NY_BURSTS):
             # frames since this rocket arrived; negative while it is still flying.
-            # The offset puts two bursts in bloom on the first frame.
+            # The offset staggers the launches against the loop.
             since = (f - i * spacing + 7) % NY_FRAMES
             if since >= NY_BURST_FRAMES:
                 since -= NY_FRAMES
@@ -1299,6 +1302,7 @@ def generate_newyear():
                     ((i % 8) * ICON_SIZE, (i // 8) * ICON_SIZE))
     palette = sheet.quantize(colors=128, method=Image.Quantize.MEDIANCUT)
     quant = [fr.quantize(palette=palette, dither=Image.Dither.NONE) for fr in frames]
+    quant = quant[NY_FIRST_FRAME:] + quant[:NY_FIRST_FRAME]
     quant[0].save(NY_ICON_OUTPUT, save_all=True, append_images=quant[1:],
                   duration=int(1000 / ICON_FPS), loop=0, optimize=True)
     quant[0].convert("RGB").save(NY_STILL_OUTPUT, "PNG", optimize=True)
