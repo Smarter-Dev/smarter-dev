@@ -312,6 +312,37 @@ def stored_error_type(value: str | None) -> str | None:
     return _redact_present_text(value)
 
 
+# The step names OpenRouter reports when its routing drops every endpoint, as
+# observed live on 2026-12-23. The trace prints the matching string from this
+# table, never the provider's, so nothing a body echoes can pass through.
+_OPENROUTER_ROUTING_STEPS = (
+    "Filter by Max Price",
+    "Filter by Quantization",
+    "Filter by Ignored Providers",
+    "Filter by Fallback",
+    "Filter by Regional Surcharge",
+)
+
+
+def _openrouter_routing_note(error: BaseException) -> str:
+    """Which OpenRouter routing step refused the request, or nothing.
+
+    OpenRouter answers 404 when no endpoint survives our routing constraints
+    and names the step in ``metadata.failed_routing_step``. Only that field is
+    read, and only to pick a fixed string: a step missing from the table is
+    reported as unrecognised, without its text.
+    """
+    body = getattr(error, "body", None)
+    metadata = body.get("metadata") if isinstance(body, dict) else None
+    if not isinstance(metadata, dict) or "failed_routing_step" not in metadata:
+        return ""
+    failed_step = metadata["failed_routing_step"]
+    for step in _OPENROUTER_ROUTING_STEPS:
+        if failed_step == step:
+            return f" (OpenRouter routing refused: {step})"
+    return " (OpenRouter routing refused: unrecognised step)"
+
+
 def exception_trace(error: BaseException) -> str:
     """A traceback of ``error`` and every exception chained to it, without text.
 
@@ -321,7 +352,9 @@ def exception_trace(error: BaseException) -> str:
     trace is built from the exception objects, never from their text: each
     exception's type and stack frames (file, line, function), the chaining
     between them, and the placeholder where each message was. No source lines,
-    no notes and no message is ever read.
+    no notes and no message is ever read. The one thing taken from a provider
+    body is which known OpenRouter routing step refused the request, printed
+    from our own table (:func:`_openrouter_routing_note`).
     """
     chain: list[tuple[BaseException, str]] = []
     seen: set[int] = set()
@@ -348,7 +381,10 @@ def exception_trace(error: BaseException) -> str:
                 f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
                 for frame in traceback.extract_tb(exception.__traceback__)
             )
-        lines.append(f"{exception_type_name(exception)}: {MESSAGE_CONTENT_PLACEHOLDER}")
+        lines.append(
+            f"{exception_type_name(exception)}: {MESSAGE_CONTENT_PLACEHOLDER}"
+            f"{_openrouter_routing_note(exception)}"
+        )
         if index > 0:
             lines.append(separator_before[index - 1])
     return "\n".join(lines) + "\n"

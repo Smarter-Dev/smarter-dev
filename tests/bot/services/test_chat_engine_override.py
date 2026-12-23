@@ -861,7 +861,7 @@ async def test_fallback_flag_skips_budget_and_uses_fallback_model(
         return_value=_result(_send(), input_tokens=10, output_tokens=5)
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", hourly=100, fallback_model_key="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", hourly=100, fallback_model_key="gpt-6-1-sol"), fake_redis
     )
     fake_redis.exists = AsyncMock(return_value=1)  # fallback flag present
 
@@ -899,7 +899,7 @@ async def test_fallback_persisted_turn_records_fallback_model(fake_memory, fake_
         return_value=_result(_send(), input_tokens=10, output_tokens=5)
     )
     engine, _ = _make_engine(
-        _override("gemma-4-31b", hourly=100, fallback_model_key="gpt-6-1-sol"), fake_redis
+        _override("kimi-k3", hourly=100, fallback_model_key="gpt-6-1-sol"), fake_redis
     )
     fake_redis.exists = AsyncMock(return_value=1)
 
@@ -938,7 +938,7 @@ async def test_fallback_stale_key_stops_the_turn_with_a_notice(
     agent_mock.run = AsyncMock(return_value=_result(_send()))
     engine, _ = _make_engine(
         _override(
-            "gemma-4-31b", hourly=100, fallback_model_key="this-model-was-removed"
+            "kimi-k3", hourly=100, fallback_model_key="this-model-was-removed"
         ),
         fake_redis,
     )
@@ -975,7 +975,7 @@ async def test_fallback_window_without_configured_fallback_runs_primary(
     agent_mock = MagicMock()
     agent_mock.run = AsyncMock(return_value=_result(_send()))
     engine, _ = _make_engine(
-        _override("gemma-4-31b", hourly=100, fallback_model_key=None), fake_redis
+        _override("kimi-k3", hourly=100, fallback_model_key=None), fake_redis
     )
     fake_redis.exists = AsyncMock(return_value=1)
 
@@ -993,7 +993,7 @@ async def test_fallback_window_without_configured_fallback_runs_primary(
     ):
         await engine._run_once(first_activation=True)
 
-    get_agent_mock.assert_called_once_with("google/gemma-4-31b-it", None)
+    get_agent_mock.assert_called_once_with("moonshotai/kimi-k3", None)
     agent_mock.run.assert_awaited_once()
 
 
@@ -1006,7 +1006,7 @@ async def test_ended_marker_notifies_primary_restored_then_runs_primary(
     agent_mock = MagicMock()
     agent_mock.run = AsyncMock(return_value=_result(_send()))
     engine, _ = _make_engine(
-        _override("gpt-6-1-sol", daily=1000, fallback_model_key="gemma-4-31b"), fake_redis
+        _override("gpt-6-1-sol", daily=1000, fallback_model_key="kimi-k3"), fake_redis
     )
     fake_redis.exists = AsyncMock(return_value=0)  # flag expired
     fake_redis.delete = AsyncMock(return_value=1)  # marker still present
@@ -1047,7 +1047,7 @@ async def test_ended_marker_while_over_budget_does_not_announce_restored(
     agent_mock = MagicMock()
     agent_mock.run = AsyncMock(return_value=_result(_send()))
     engine, _ = _make_engine(
-        _override("gpt-6-1-sol", daily=1000, fallback_model_key="gemma-4-31b"), fake_redis
+        _override("gpt-6-1-sol", daily=1000, fallback_model_key="kimi-k3"), fake_redis
     )
     fake_redis.exists = AsyncMock(return_value=0)  # fallback flag expired
     fake_redis.delete = AsyncMock(return_value=1)  # marker would clear if touched
@@ -1084,7 +1084,7 @@ async def test_budget_exhausted_notice_carries_fallback_button(
     agent_mock = MagicMock()
     agent_mock.run = AsyncMock(return_value=_result(_send()))
     engine, _ = _make_engine(
-        _override("gpt-6-1-sol", hourly=100, fallback_model_key="gemma-4-31b"), fake_redis
+        _override("gpt-6-1-sol", hourly=100, fallback_model_key="kimi-k3"), fake_redis
     )
 
     with _patches(agent_mock=agent_mock, fake_memory=fake_memory)[0], _patches(

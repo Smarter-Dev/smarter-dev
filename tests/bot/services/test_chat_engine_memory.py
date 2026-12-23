@@ -668,7 +668,7 @@ async def test_writer_stage_receives_the_blob_verbatim(fake_memory, event_redis)
     )
     service = _memory_service(_snapshot())
     engine = _make_engine(
-        event_redis, service, override=_override("gemma-4-31b", drafter_model="gpt-6-1-sol")
+        event_redis, service, override=_override("kimi-k3", drafter_model="gpt-6-1-sol")
     )
 
     with _EngineHarness(fake_memory=fake_memory, agent=worker_agent), patch(
@@ -702,7 +702,7 @@ async def test_writer_stage_omits_memory_sections_when_there_is_none(
     )
     service = _memory_service(EMPTY_SNAPSHOT)
     engine = _make_engine(
-        event_redis, service, override=_override("gemma-4-31b", drafter_model="gpt-6-1-sol")
+        event_redis, service, override=_override("kimi-k3", drafter_model="gpt-6-1-sol")
     )
 
     with _EngineHarness(fake_memory=fake_memory, agent=worker_agent), patch(

@@ -430,7 +430,7 @@ async def test_openrouter_mistral_large_4_request_on_the_wire(monkeypatch):
     assert body["tool_choice"] == "required"
     assert "reasoning_effort" not in body
     assert "reasoning" not in body
-    assert body["provider"] == {"max_price": {"prompt": 0.68, "completion": 2.09}}
+    assert body["provider"] == {"max_price": {"prompt": 0.70, "completion": 2.10}}
 
 
 def test_openrouter_routing_constraints_ride_on_every_request():
@@ -460,12 +460,15 @@ def test_openrouter_routing_applies_without_a_reasoning_level():
     reasoning level resolved, which would have dropped the provider block for
     any OpenRouter model that has no effort ladder.
     """
-    gemma = get_model("gemma-4-31b")
-    assert gemma.supports_reasoning is False
-    settings = model_settings_for(gemma)
+    mistral = get_model("mistral-large-4")
+    assert mistral.supports_reasoning is False
+    settings = model_settings_for(mistral)
     assert settings is not None
     assert "openai_reasoning_effort" not in settings
-    assert settings["extra_body"]["provider"]["quantizations"] == ["bf16"]
+    assert settings["extra_body"]["provider"]["max_price"] == {
+        "prompt": 0.70,
+        "completion": 2.10,
+    }
 
 
 def test_deepseek_prefers_authors_endpoint_and_excludes_digital_ocean():
