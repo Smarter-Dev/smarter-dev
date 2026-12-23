@@ -487,7 +487,8 @@ def generate_banner(theme=None):
 
     # 2. Hex grid — warm up 300 frames, render one
     print("  Building hex grid and warming up 300 frames...")
-    grid = BannerHexGrid(W, H)
+    grid = BannerHexGrid(W, H, path_count=BANNER_PATH_COUNT if theme is None
+                         else theme.get("banner_paths", BANNER_PATH_COUNT))
     dt = 33  # ~30fps timestep in ms
     for frame in range(300):
         grid.update(frame * dt)
@@ -506,14 +507,16 @@ def generate_banner(theme=None):
     brain = brain.resize((brain_w, brain_h), Image.Resampling.LANCZOS)
     # Apply 65% opacity
     r, g, b, a = brain.split()
-    a = a.point(lambda x: int(x * 0.50))
+    opacity = 0.50 if theme is None else theme.get("banner_logo_opacity", 0.50)
+    a = a.point(lambda x: int(x * opacity))
     brain = Image.merge("RGBA", (r, g, b, a))
 
     brain_x = 80
-    brain_y = (H - brain_h) // 2
+    drop = 0 if theme is None else theme.get("banner_drop", 0)  # px below centre
+    brain_y = (H - brain_h) // 2 + drop
     img.paste(brain, (brain_x, brain_y), brain)
     if theme is not None:
-        img = theme_banner_hat(img, brain_x, brain_y, brain)
+        img = theme.get("banner_hat", theme_banner_hat)(img, brain_x, brain_y, brain)
 
     # 4. Render text
     text_x = brain_x + brain_w + 30
@@ -552,7 +555,7 @@ def generate_banner(theme=None):
     dev_local_x = s_bbox[2] + gap
 
     # Place the combined text block vertically centered on the banner
-    block_top_y = (H - combined_h) / 2
+    block_top_y = (H - combined_h) / 2 + drop
 
     smarter_y = int(block_top_y + smarter_local_y)
     dev_y = int(block_top_y + dev_local_y) - 3
@@ -604,7 +607,7 @@ def generate_banner(theme=None):
     img = Image.alpha_composite(img, dev_layer)
 
     if theme is not None:
-        return theme_banner_finish(img)
+        return theme.get("banner_finish", theme_banner_finish)(img)
 
     # 5. Save
     img = img.convert("RGB")
@@ -1122,7 +1125,7 @@ def generate_christmas():
 # ===================================================================
 # New Year 2027 theme (python generate_discord_assets.py --theme newyear)
 # The hex traces run upwards as rockets and burst into fireworks, the logo
-# wears a brimmed top hat, and a big gold 2027 sits underneath. Icon only.
+# wears a brimmed top hat, and a big gold 2027 sits underneath.
 # ===================================================================
 
 NY_GOLD = (255, 196, 64)
@@ -1159,11 +1162,12 @@ def _ny_logo():
     return layer
 
 
-def _ny_hat():
+def _ny_hat(scale=1.0):
     """Brimmed top hat, tilted to the right, drawn 4x in icon coordinates.
 
     The brim and crown hide both corners of the logo's top edge and its lower
-    top-right corner; the lower top-left corner stays visible.
+    top-right corner; the lower top-left corner stays visible. `scale` resizes
+    the whole layer for the banner.
     """
     ss = 4
     cx, cy, tilt = 141, 68, math.radians(12)
@@ -1186,19 +1190,26 @@ def _ny_hat():
         x, y = at(u, 0)
         r = thick / 2 * ss
         d.ellipse([x - r, y - r, x + r, y + r], fill=NY_PALE_GOLD)
-    return im.resize((ICON_SIZE, ICON_SIZE), Image.Resampling.LANCZOS)
+    side = round(ICON_SIZE * scale)
+    return im.resize((side, side), Image.Resampling.LANCZOS)
 
 
-def _ny_year():
-    """The "2027" lettering with a soft glow, plus the dark patch behind it."""
-    height = 44
+def _ny_digits(height, max_width):
+    """Heavy gold "2027", `height` px tall, on a transparent image."""
     font = load_font(FONT_BRUNO, height * 4)
     ink = Image.new("RGBA", (height * 24, height * 8), (0, 0, 0, 0))
     ImageDraw.Draw(ink).text((20, 20), "2027", font=font, fill=NY_GOLD,
                              stroke_width=height // 7, stroke_fill=NY_GOLD)
     ink = ink.crop(ink.getbbox())
-    width = min(186, round(ink.width * height / ink.height))
-    ink = ink.resize((width, height), Image.Resampling.LANCZOS)
+    width = min(max_width, round(ink.width * height / ink.height))
+    return ink.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _ny_year():
+    """The "2027" lettering with a soft glow, plus the dark patch behind it."""
+    height = 44
+    ink = _ny_digits(height, 186)
+    width = ink.width
     words = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
     words.paste(ink, ((ICON_SIZE - width) // 2, 169), ink)
     words = Image.alpha_composite(words.filter(ImageFilter.GaussianBlur(5)), words)
@@ -1233,21 +1244,21 @@ def _ny_rockets():
     return traces
 
 
-def _ny_trail(draw, traces, index, head_dist, color):
+def _ny_trail(draw, traces, index, head_dist, color, tail=NY_TRAIL_PX, width=5):
     """Fading tail ending at `head_dist`; it drains into the burst after arrival."""
     num_segs = 16
     prev = None
     for s in range(num_segs + 1):
-        point = traces._point_at_distance(index, head_dist - s * NY_TRAIL_PX / num_segs)
+        point = traces._point_at_distance(index, head_dist - s * tail / num_segs)
         if point is not None and prev is not None:
             draw.line([prev, point], fill=_lerp(BG_COLOR, color, 1 - (s - 1) / num_segs),
-                      width=5)
+                      width=width)
         prev = point
 
 
-def _ny_burst(center, radius, color, age):
+def _ny_burst(center, radius, color, age, size=(ICON_SIZE, ICON_SIZE), scale=1.0):
     """One firework. `age` 0..1: blooms outwards, droops and fades."""
-    layer = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     cx, cy = center
     reach = 1 - (1 - age) ** 3
@@ -1255,17 +1266,160 @@ def _ny_burst(center, radius, color, age):
     ink = color + (int(255 * alpha),)
     for i in range(12):
         a = math.tau * i / 12
-        r1 = 5 + (radius - 5) * reach * (1 if i % 2 == 0 else 0.72)
+        r1 = 5 * scale + (radius - 5 * scale) * reach * (1 if i % 2 == 0 else 0.72)
         r0 = r1 * (0.3 + 0.5 * age)
-        droop = 8 * age * age
+        droop = 8 * scale * age * age
         p0 = (cx + r0 * math.cos(a), cy + r0 * math.sin(a) + droop * 0.5)
         p1 = (cx + r1 * math.cos(a), cy + r1 * math.sin(a) + droop)
-        draw.line([p0, p1], fill=ink, width=3)
-        draw.ellipse([p1[0] - 2.5, p1[1] - 2.5, p1[0] + 2.5, p1[1] + 2.5], fill=ink)
-    return Image.alpha_composite(layer.filter(ImageFilter.GaussianBlur(3)), layer)
+        dot = 2.5 * scale
+        draw.line([p0, p1], fill=ink, width=round(3 * scale))
+        draw.ellipse([p1[0] - dot, p1[1] - dot, p1[0] + dot, p1[1] + dot], fill=ink)
+    glow = layer.filter(ImageFilter.GaussianBlur(3 * scale))
+    return Image.alpha_composite(glow, layer)
+
+
+NY_BANNER_OUTPUT = RESOURCE_DIR / "discord-banner-newyear.png"
+NY_BANNER_GIF_OUTPUT = RESOURCE_DIR / "discord-banner-newyear.gif"
+NY_BANNER_SPEED = 20      # rocket px per frame
+# (x, y, radius, colour), in launch order. All sit beside or below the wordmark:
+# Discord lays the server name over the top third, so that stays dark.
+NY_BANNER_BURSTS = [
+    (868, 260, 72, NY_GOLD), (140, 446, 64, CYAN), (772, 408, 66, CYAN),
+    (52, 292, 52, NY_GOLD), (904, 384, 46, NY_PALE_GOLD), (184, 492, 40, NY_GOLD),
+    (838, 488, 52, NY_GOLD), (884, 168, 40, CYAN),
+]
+# The still PNG is its own picture, not a GIF frame: the bursts listed here are
+# in bloom at once, plus one rocket still climbing (burst index: frames since it
+# burst, negative while flying)
+NY_BANNER_STILL = {0: 8, 1: 7, 2: 8, 3: 5, 4: -4, 7: 9}
+NY_BANNER_2027 = (450, 372, 104)  # centre x, top, height
+
+
+def _ny_banner_hat(img, bx, by, brain):
+    """The icon's top hat, scaled and placed on the banner logo the same way."""
+    left, top, right, bottom = brain.split()[3].point(
+        lambda v: 255 if v > 110 else 0).getbbox()
+    k = (bottom - top) / NY_GLYPH_H
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    layer.paste(_ny_hat(k), (round(bx + (left + right) / 2 - ICON_SIZE / 2 * k),
+                             round(by + top - NY_GLYPH_TOP * k)))
+    return Image.alpha_composite(img, layer)
+
+
+def _ny_banner_rockets(size):
+    """Routes up the banner's hex grid from below the bottom edge to each burst."""
+    random.seed(NY_SEED)
+    grid = BannerHexGrid(*size, path_count=0)
+    traces = IconTraceSystem()
+    traces.routes, traces.route_cum_dists = [], []
+
+    def at(row, col):
+        dot = grid._get_dot(row, col)
+        return dot["baseX"], dot["baseY"]
+
+    for x, y, _radius, _color in NY_BANNER_BURSTS:
+        row, col = min(((d["row"], d["col"]) for d in grid.dots),
+                       key=lambda rc: math.dist(at(*rc), (x, y)))
+        route = [at(row, col)]
+        while row < grid.rows - 1 and route[-1][1] < size[1]:
+            options = [c for r, c in grid._down_neighbors(row, col)
+                       if 0 <= c < grid.cols]
+            row, col = row + 1, random.choice(options)
+            route.append(at(row, col))
+        route.reverse()
+        cum = [0.0]
+        for a, b in zip(route, route[1:]):
+            cum.append(cum[-1] + math.dist(a, b))
+        traces.routes.append(route)
+        traces.route_cum_dists.append(cum)
+    return traces
+
+
+def _ny_banner_finish(base):
+    """Add 2027 and the fireworks to the themed banner; save PNG + looping GIF."""
+    size = base.size
+    cx, top, height = NY_BANNER_2027
+    ink = _ny_digits(height, 420)
+    words = Image.new("RGBA", size, (0, 0, 0, 0))
+    words.paste(ink, (cx - ink.width // 2, top), ink)
+    glow = words.filter(ImageFilter.GaussianBlur(10))
+    base = Image.alpha_composite(Image.alpha_composite(base, glow), words)
+
+    # fireworks fade out before they reach the logo, the wordmark or the year
+    keep = Image.new("L", size, 255)
+    mask = ImageDraw.Draw(keep)
+    mask.rounded_rectangle([90, 192, 768, 352], radius=30, fill=0)
+    mask.rounded_rectangle([cx - ink.width // 2 - 16, top - 12,
+                            cx + ink.width // 2 + 16, top + height + 12],
+                           radius=30, fill=0)
+    keep = keep.filter(ImageFilter.GaussianBlur(10))
+
+    traces = _ny_banner_rockets(size)
+    spacing = NY_FRAMES // len(NY_BANNER_BURSTS)
+
+    def render(since_by_burst):
+        sky = Image.new("RGBA", size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(sky)
+        bursts = []
+        for i, since in since_by_burst.items():
+            _x, _y, radius, color = NY_BANNER_BURSTS[i]
+            length = traces.route_cum_dists[i][-1]
+            _ny_trail(draw, traces, i, length + since * NY_BANNER_SPEED, color,
+                      tail=170, width=8)
+            if since >= 0:
+                bursts.append(_ny_burst(traces.routes[i][-1], radius, color,
+                                        since / NY_BURST_FRAMES, size, scale=1.8))
+        for burst in bursts:
+            sky.alpha_composite(burst)
+        sky.putalpha(ImageChops.multiply(sky.getchannel("A"), keep))
+        return Image.alpha_composite(base, sky).convert("RGB")
+
+    frames = []
+    for f in range(NY_FRAMES):
+        since_by_burst = {}
+        for i in range(len(NY_BANNER_BURSTS)):
+            since = (f - i * spacing) % NY_FRAMES
+            if since >= NY_BURST_FRAMES:
+                since -= NY_FRAMES
+            since_by_burst[i] = since
+        frames.append(render(since_by_burst))
+    # start the loop where both sides have a bright burst
+    frames = frames[14:] + frames[:14]
+    render(NY_BANNER_STILL).save(NY_BANNER_OUTPUT, "PNG", optimize=True)
+    # one shared palette keeps the file small and the colours steady
+    sheet = Image.new("RGB", (size[0], size[1] * 4))
+    for i in range(4):
+        sheet.paste(frames[i * NY_FRAMES // 4], (0, i * size[1]))
+    palette = sheet.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+    quant = [fr.quantize(palette=palette, dither=Image.Dither.NONE) for fr in frames]
+    quant[0].save(NY_BANNER_GIF_OUTPUT, save_all=True, append_images=quant[1:],
+                  duration=int(1000 / ICON_FPS), loop=0, optimize=True)
+    for path in (NY_BANNER_OUTPUT, NY_BANNER_GIF_OUTPUT):
+        print(f"  Saved banner: {path} ({path.stat().st_size / 1024:.1f} KB)")
+    return base
+
+
+NEWYEAR_BANNER = {
+    "grid_tint": CYAN,
+    "trace_colors": None,
+    "trace_brightness": 1.0,
+    "banner_paths": 0,          # the rockets replace the falling traces
+    "banner_logo_opacity": 0.9,
+    "banner_drop": 14,          # clear of the server name
+    "banner_hat": _ny_banner_hat,
+    "banner_finish": _ny_banner_finish,
+    "dev": PRIMARY_CYAN,
+}
 
 
 def generate_newyear():
+    """Write the New Year icon and banner, each with a still PNG."""
+    _ny_icon()
+    print()
+    generate_banner(NEWYEAR_BANNER)
+
+
+def _ny_icon():
     """Write the looping New Year icon and a PNG of its first frame."""
     print("Generating New Year icon (256x256)...")
     traces = _ny_rockets()
@@ -1320,7 +1474,7 @@ def main():
     ap = argparse.ArgumentParser(description="Smarter Dev Discord asset generator")
     ap.add_argument("--theme", choices=["default", "christmas", "newyear"], default="default",
                     help="default rewrites the standard assets; christmas writes "
-                         "the *-christmas files and newyear the *-newyear icon; "
+                         "the *-christmas files and newyear the *-newyear files; "
                          "both leave the standard ones alone")
     args = ap.parse_args()
 
