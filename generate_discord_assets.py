@@ -1279,20 +1279,16 @@ def _ny_burst(center, radius, color, age, size=(ICON_SIZE, ICON_SIZE), scale=1.0
 
 
 NY_BANNER_OUTPUT = RESOURCE_DIR / "discord-banner-newyear.png"
-NY_BANNER_GIF_OUTPUT = RESOURCE_DIR / "discord-banner-newyear.gif"
 NY_BANNER_SPEED = 20      # rocket px per frame
-# (x, y, radius, colour), in launch order. All sit beside or below the wordmark:
-# Discord lays the server name over the top third, so that stays dark.
+# (x, y, radius, colour). All sit beside or below the wordmark: Discord lays the
+# server name over the top third, so that stays dark.
 NY_BANNER_BURSTS = [
     (868, 260, 72, NY_GOLD), (140, 446, 64, CYAN), (772, 408, 66, CYAN),
-    (52, 292, 52, NY_GOLD), (904, 384, 46, NY_PALE_GOLD), (184, 492, 40, NY_GOLD),
-    (838, 488, 52, NY_GOLD), (884, 168, 40, CYAN),
+    (52, 292, 52, NY_GOLD), (904, 384, 46, NY_PALE_GOLD), (884, 168, 40, CYAN),
 ]
-# The still PNG is its own picture, not a GIF frame: the bursts listed here are
-# in bloom at once, plus one rocket still climbing (burst index: frames since it
-# burst, negative while flying)
-NY_BANNER_STILL = {0: 8, 1: 7, 2: 8, 3: 5, 4: -4, 7: 9}
-NY_BANNER_2027 = (450, 372, 104)  # centre x, top, height
+# burst index: frames since it burst, negative for a rocket still climbing
+NY_BANNER_STILL = {0: 8, 1: 7, 2: 8, 3: 5, 4: -4, 5: 9}
+NY_BANNER_2027 = (450, 374, 68)  # centre x, top, height
 
 
 def _ny_banner_hat(img, bx, by, brain):
@@ -1336,7 +1332,7 @@ def _ny_banner_rockets(size):
 
 
 def _ny_banner_finish(base):
-    """Add 2027 and the fireworks to the themed banner; save PNG + looping GIF."""
+    """Add 2027 and the fireworks to the themed banner; save the still PNG."""
     size = base.size
     cx, top, height = NY_BANNER_2027
     ink = _ny_digits(height, 420)
@@ -1355,47 +1351,24 @@ def _ny_banner_finish(base):
     keep = keep.filter(ImageFilter.GaussianBlur(10))
 
     traces = _ny_banner_rockets(size)
-    spacing = NY_FRAMES // len(NY_BANNER_BURSTS)
-
-    def render(since_by_burst):
-        sky = Image.new("RGBA", size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(sky)
-        bursts = []
-        for i, since in since_by_burst.items():
-            _x, _y, radius, color = NY_BANNER_BURSTS[i]
-            length = traces.route_cum_dists[i][-1]
-            _ny_trail(draw, traces, i, length + since * NY_BANNER_SPEED, color,
-                      tail=170, width=8)
-            if since >= 0:
-                bursts.append(_ny_burst(traces.routes[i][-1], radius, color,
-                                        since / NY_BURST_FRAMES, size, scale=1.8))
-        for burst in bursts:
-            sky.alpha_composite(burst)
-        sky.putalpha(ImageChops.multiply(sky.getchannel("A"), keep))
-        return Image.alpha_composite(base, sky).convert("RGB")
-
-    frames = []
-    for f in range(NY_FRAMES):
-        since_by_burst = {}
-        for i in range(len(NY_BANNER_BURSTS)):
-            since = (f - i * spacing) % NY_FRAMES
-            if since >= NY_BURST_FRAMES:
-                since -= NY_FRAMES
-            since_by_burst[i] = since
-        frames.append(render(since_by_burst))
-    # start the loop where both sides have a bright burst
-    frames = frames[14:] + frames[:14]
-    render(NY_BANNER_STILL).save(NY_BANNER_OUTPUT, "PNG", optimize=True)
-    # one shared palette keeps the file small and the colours steady
-    sheet = Image.new("RGB", (size[0], size[1] * 4))
-    for i in range(4):
-        sheet.paste(frames[i * NY_FRAMES // 4], (0, i * size[1]))
-    palette = sheet.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
-    quant = [fr.quantize(palette=palette, dither=Image.Dither.NONE) for fr in frames]
-    quant[0].save(NY_BANNER_GIF_OUTPUT, save_all=True, append_images=quant[1:],
-                  duration=int(1000 / ICON_FPS), loop=0, optimize=True)
-    for path in (NY_BANNER_OUTPUT, NY_BANNER_GIF_OUTPUT):
-        print(f"  Saved banner: {path} ({path.stat().st_size / 1024:.1f} KB)")
+    sky = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(sky)
+    bursts = []
+    for i, since in NY_BANNER_STILL.items():
+        _x, _y, radius, color = NY_BANNER_BURSTS[i]
+        length = traces.route_cum_dists[i][-1]
+        _ny_trail(draw, traces, i, length + since * NY_BANNER_SPEED, color,
+                  tail=170, width=8)
+        if since >= 0:
+            bursts.append(_ny_burst(traces.routes[i][-1], radius, color,
+                                    since / NY_BURST_FRAMES, size, scale=1.8))
+    for burst in bursts:
+        sky.alpha_composite(burst)
+    sky.putalpha(ImageChops.multiply(sky.getchannel("A"), keep))
+    Image.alpha_composite(base, sky).convert("RGB").save(
+        NY_BANNER_OUTPUT, "PNG", optimize=True)
+    print(f"  Saved banner: {NY_BANNER_OUTPUT} "
+          f"({NY_BANNER_OUTPUT.stat().st_size / 1024:.1f} KB)")
     return base
 
 
@@ -1413,7 +1386,7 @@ NEWYEAR_BANNER = {
 
 
 def generate_newyear():
-    """Write the New Year icon and banner, each with a still PNG."""
+    """Write the animated New Year icon with its still, and the still banner."""
     _ny_icon()
     print()
     generate_banner(NEWYEAR_BANNER)
