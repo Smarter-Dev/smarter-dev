@@ -11,7 +11,9 @@ import random
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
+from PIL import ImageDraw
+from PIL import ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import generate_discord_assets as g  # noqa: E402
