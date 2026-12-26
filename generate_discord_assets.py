@@ -1191,11 +1191,11 @@ def _ny_hat(scale=1.0):
     return im.resize((side, side), Image.Resampling.LANCZOS)
 
 
-def _ny_digits(height, max_width):
-    """Heavy gold "2027", `height` px tall, on a transparent image."""
+def _ny_digits(height, max_width, text="2027"):
+    """Heavy gold `text`, `height` px tall, on a transparent image."""
     font = load_font(FONT_BRUNO, height * 4)
     ink = Image.new("RGBA", (height * 24, height * 8), (0, 0, 0, 0))
-    ImageDraw.Draw(ink).text((20, 20), "2027", font=font, fill=NY_GOLD,
+    ImageDraw.Draw(ink).text((20, 20), text, font=font, fill=NY_GOLD,
                              stroke_width=height // 7, stroke_fill=NY_GOLD)
     ink = ink.crop(ink.getbbox())
     width = min(max_width, round(ink.width * height / ink.height))
@@ -1396,11 +1396,92 @@ def _ny_banner_hat(img, bx, by, brain):
     return Image.alpha_composite(img, layer)
 
 
+NY_PROMO_OUTPUT = RESOURCE_DIR / "discord-promo-newyear.png"
+# Picture for Discord's public server page. The page shows only the middle 4:1
+# strip and covers its bottom centre with the server icon. In the banner's
+# 960x540 coordinates that is y 150-390, with the icon at x 440-520 from y 341,
+# so the logo and year sit side by side inside the strip and above the icon.
+NY_PROMO_SCALE = 2          # 1920x1080
+NY_PROMO_GLYPH = (215, 114)  # logo glyph top edge and height
+NY_PROMO_YEAR = (230, 84, 74)  # top, height, gap from centre to each half
+# (x, y, radius, colour) of each firework: whole in the strip or outside it
+NY_PROMO_BURSTS = [
+    (828, 58, 50, NY_GOLD), (112, 230, 50, CYAN), (850, 270, 54, CYAN),
+    (150, 474, 50, NY_GOLD), (610, 58, 34, CYAN), (740, 474, 44, NY_GOLD),
+]
+NY_PROMO_STREAKS = [
+    (290, 58, NY_GOLD, 150), (930, 190, NY_PALE_GOLD, 130), (170, 330, NY_GOLD, 130),
+    (770, 330, NY_GOLD, 120), (360, 440, CYAN, 120),
+]
+
+
+def _ny_promo():
+    """Write the New Year picture for the public server page, drawn 2x oversize."""
+    k = NY_PROMO_SCALE * 2
+    size = tuple(v * k for v in NY_BANNER_SIZE)
+    cx = size[0] // 2
+    print("Generating New Year promo picture (1920x1080)...")
+    items = NY_PROMO_BURSTS + NY_PROMO_STREAKS
+    traces = _ny_banner_routes([item[:2] for item in items])
+    traces.routes = [[(x * k, y * k) for x, y in route] for route in traces.routes]
+    traces.route_cum_dists = [[d * k for d in cum] for cum in traces.route_cum_dists]
+
+    grid = Image.new("RGBA", NY_BANNER_SIZE, BG_COLOR + (255,))
+    random.seed(BANNER_SEED)
+    BannerHexGrid(*NY_BANNER_SIZE, path_count=0).draw(grid, trace_color=CYAN)
+    img = grid.resize(size, Image.Resampling.BICUBIC)
+
+    sky = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(sky)
+    trails = [(color, 150) for _x, _y, _r, color in NY_PROMO_BURSTS]
+    trails += [(color, length) for _x, _y, color, length in NY_PROMO_STREAKS]
+    for i, (color, length) in enumerate(trails):
+        _ny_trail(draw, traces, i, traces.route_cum_dists[i][-1], color,
+                  tail=length * k, width=6 * k)
+        if i >= len(NY_PROMO_BURSTS):       # bright head on a climbing rocket
+            x, y = traces.routes[i][-1]
+            draw.ellipse([x - 6 * k, y - 6 * k, x + 6 * k, y + 6 * k], fill=color)
+    sky = Image.alpha_composite(sky.filter(ImageFilter.GaussianBlur(5 * k)), sky)
+    for i, (_x, _y, radius, color) in enumerate(NY_PROMO_BURSTS):
+        sky.alpha_composite(_ny_burst(traces.routes[i][-1], radius * k, color,
+                                      0.34, size, scale=1.8 * k))
+    img = Image.alpha_composite(img, sky)
+
+    glyph_top, glyph_h = NY_PROMO_GLYPH
+    src = Image.open(BRAIN_GLOW_PATH).convert("RGBA")
+    solid = src.split()[3].point(lambda v: 255 if v > 110 else 0).getbbox()
+    zoom = glyph_h * k / (solid[3] - solid[1])
+    brain = src.resize((round(src.width * zoom), round(src.height * zoom)),
+                       Image.Resampling.LANCZOS)
+    bx = round(cx - (solid[0] + solid[2]) / 2 * zoom)
+    by = round(glyph_top * k - solid[1] * zoom)
+    logo = Image.new("RGBA", size, (0, 0, 0, 0))
+    logo.paste(brain, (bx, by), brain)
+    img = _ny_banner_hat(Image.alpha_composite(img, logo), bx, by, brain)
+
+    top, height, gap = (v * k for v in NY_PROMO_YEAR)
+    left = _ny_digits(height, 240 * k, "20")
+    right = _ny_digits(height, 240 * k, "27")
+    words = Image.new("RGBA", size, (0, 0, 0, 0))
+    words.paste(left, (cx - gap - left.width, top), left)
+    words.paste(right, (cx + gap, top), right)
+    glow = words.filter(ImageFilter.GaussianBlur(10 * k))
+    img = Image.alpha_composite(Image.alpha_composite(img, glow), words)
+
+    img = img.convert("RGB").resize((size[0] // 2, size[1] // 2),
+                                    Image.Resampling.LANCZOS)
+    img.save(NY_PROMO_OUTPUT, "PNG", optimize=True)
+    print(f"  Saved promo picture: {NY_PROMO_OUTPUT} "
+          f"({NY_PROMO_OUTPUT.stat().st_size / 1024:.1f} KB)")
+
+
 def generate_newyear():
-    """Write the animated New Year icon with its still, and the still banner."""
+    """Write the New Year icon with its still, the banner and the promo picture."""
     _ny_icon()
     print()
     _ny_banner()
+    print()
+    _ny_promo()
 
 
 def _ny_icon():
