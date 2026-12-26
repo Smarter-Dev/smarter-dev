@@ -1191,11 +1191,11 @@ def _ny_hat(scale=1.0):
     return im.resize((side, side), Image.Resampling.LANCZOS)
 
 
-def _ny_digits(height, max_width):
-    """Heavy gold "2027", `height` px tall, on a transparent image."""
+def _ny_digits(height, max_width, text="2027"):
+    """Heavy gold `text`, `height` px tall, on a transparent image."""
     font = load_font(FONT_BRUNO, height * 4)
     ink = Image.new("RGBA", (height * 24, height * 8), (0, 0, 0, 0))
-    ImageDraw.Draw(ink).text((20, 20), "2027", font=font, fill=NY_GOLD,
+    ImageDraw.Draw(ink).text((20, 20), text, font=font, fill=NY_GOLD,
                              stroke_width=height // 7, stroke_fill=NY_GOLD)
     ink = ink.crop(ink.getbbox())
     width = min(max_width, round(ink.width * height / ink.height))
@@ -1278,18 +1278,21 @@ def _ny_burst(center, radius, color, age, size=(ICON_SIZE, ICON_SIZE), scale=1.0
 NY_BANNER_OUTPUT = RESOURCE_DIR / "discord-banner-newyear.png"
 # The banner has no wordmark: Discord already writes the server name over it
 NY_BANNER_SIZE = (960, 540)
-NY_BANNER_GLYPH_H = 136     # logo glyph height and top edge
-NY_BANNER_GLYPH_TOP = 190
-NY_BANNER_2027 = (480, 360, 72)  # centre x, top, height
-# (x, y, radius, colour) of each firework
+# Discord's public server page shows only the middle 4:1 strip (y 150 to 390)
+# and covers its bottom centre with the server icon (x 440-520, from y 341), so
+# the logo and year sit side by side inside the strip and above the icon.
+NY_BANNER_GLYPH_H = 114     # logo glyph height and top edge
+NY_BANNER_GLYPH_TOP = 215
+NY_BANNER_2027 = (480, 230, 84, 74)  # centre x, top, height, centre to each half
+# (x, y, radius, colour) of each firework: whole in the strip or outside it
 NY_BANNER_BURSTS = [
-    (828, 112, 56, NY_GOLD), (150, 160, 46, CYAN), (868, 366, 54, CYAN),
-    (112, 392, 52, NY_GOLD), (640, 66, 34, CYAN),
+    (828, 58, 50, NY_GOLD), (112, 230, 50, CYAN), (850, 270, 54, CYAN),
+    (150, 474, 50, NY_GOLD), (610, 58, 34, CYAN), (740, 474, 44, NY_GOLD),
 ]
 # (x, y, colour, length) of each rocket still climbing: where its head is
 NY_BANNER_STREAKS = [
-    (320, 58, NY_GOLD, 170), (930, 214, NY_PALE_GOLD, 150), (48, 262, CYAN, 160),
-    (712, 262, NY_GOLD, 140), (262, 330, CYAN, 130),
+    (290, 58, NY_GOLD, 150), (930, 190, NY_PALE_GOLD, 130), (170, 330, NY_GOLD, 130),
+    (770, 330, NY_GOLD, 120), (360, 440, CYAN, 120),
 ]
 
 
@@ -1351,13 +1354,13 @@ def _ny_banner():
                                       0.34, size, scale=1.8))
 
     # the sky fades out behind the logo and the year
-    cx, top, height = NY_BANNER_2027
-    ink = _ny_digits(height, 420)
+    cx, top, height, gap = NY_BANNER_2027
+    left, right = _ny_digits(height, 240, "20"), _ny_digits(height, 240, "27")
     keep = Image.new("L", size, 255)
     mask = ImageDraw.Draw(keep)
-    mask.rounded_rectangle([cx - 92, 132, cx + 92, 338], radius=50, fill=0)
-    mask.rounded_rectangle([cx - ink.width // 2 - 14, top - 10,
-                            cx + ink.width // 2 + 14, top + height + 10],
+    mask.rounded_rectangle([cx - 92, 140, cx + 92, 346], radius=50, fill=0)
+    mask.rounded_rectangle([cx - gap - left.width - 14, top - 10,
+                            cx + gap + right.width + 14, top + height + 10],
                            radius=30, fill=0)
     keep = keep.filter(ImageFilter.GaussianBlur(12))
     sky.putalpha(ImageChops.multiply(sky.getchannel("A"), keep))
@@ -1376,7 +1379,8 @@ def _ny_banner():
     img = _ny_banner_hat(img, bx, by, brain)
 
     words = Image.new("RGBA", size, (0, 0, 0, 0))
-    words.paste(ink, (cx - ink.width // 2, top), ink)
+    words.paste(left, (cx - gap - left.width, top), left)
+    words.paste(right, (cx + gap, top), right)
     glow = words.filter(ImageFilter.GaussianBlur(10))
     img = Image.alpha_composite(Image.alpha_composite(img, glow), words)
 
